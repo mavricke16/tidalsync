@@ -16,7 +16,7 @@
 	font-size: 14px;
 	line-height: 1.45;
 	height: 100%;
-	min-height: calc(100vh - 160px);
+	padding-bottom: 40px;
 	position: relative;
 	box-sizing: border-box;
 }
@@ -122,7 +122,7 @@
 .ts-section { font-size: 11px; text-transform: uppercase; letter-spacing: .09em; color: var(--ts-muted); font-weight: 650; margin: 14px 8px 6px; }
 
 /* ---- Salle ---- */
-.ts-room { position: relative; display: flex; flex-direction: column; height: calc(100vh - 150px); min-height: 560px; padding: 6px 24px 18px; isolation: isolate; }
+.ts-room { position: relative; display: flex; flex-direction: column; padding: 6px 24px 24px; isolation: isolate; }
 .ts-backdrop { position: absolute; inset: -40px -24px 0; z-index: -1; background-image: var(--ts-cover); background-size: cover; background-position: center; filter: blur(80px) saturate(1.5) brightness(.45); opacity: .7; transition: background-image .6s; pointer-events: none; mask-image: linear-gradient(to bottom, #000 30%, transparent 100%); }
 .ts-roomhead { display: flex; align-items: center; gap: 10px; padding: 14px 0 18px; flex-wrap: wrap; }
 .ts-roomtitle { display: flex; align-items: center; gap: 12px; min-width: 0; }
@@ -131,13 +131,13 @@
 .ts-root .ts-codechip { background: rgba(255,255,255,.07); border-color: var(--ts-line); font-size: 12px; color: var(--ts-muted); padding: 5px 12px; }
 .ts-codechip b { color: var(--ts-text); font-family: ui-monospace, monospace; font-size: 15px; letter-spacing: .12em; margin: 0 4px; }
 .ts-pill { display: inline-flex; align-items: center; gap: 7px; padding: 6px 12px; border-radius: 999px; background: rgba(255,255,255,.06); font-size: 12px; color: var(--ts-muted); }
-.ts-roomgrid { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 18px; flex: 1; min-height: 0; }
-.ts-main { display: flex; flex-direction: column; gap: 14px; min-height: 0; }
-.ts-side { display: flex; flex-direction: column; min-height: 0; background: var(--ts-panel); border: 1px solid var(--ts-line); border-radius: var(--ts-radius); backdrop-filter: blur(18px); overflow: hidden; }
+.ts-roomgrid { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 18px; align-items: start; }
+.ts-main { display: flex; flex-direction: column; gap: 14px; }
+.ts-side { display: flex; flex-direction: column; height: clamp(420px, calc(100vh - 300px), 760px); position: sticky; top: 12px; background: var(--ts-panel); border: 1px solid var(--ts-line); border-radius: var(--ts-radius); backdrop-filter: blur(18px); overflow: hidden; }
 
 /* Lecteur */
-.ts-np { flex: 1; display: flex; gap: 32px; align-items: center; background: var(--ts-panel); border: 1px solid var(--ts-line); border-radius: var(--ts-radius); padding: 28px; backdrop-filter: blur(18px); min-height: 0; }
-.ts-np-cover-wrap { position: relative; flex: none; width: min(36vh, 340px); aspect-ratio: 1; }
+.ts-np { display: flex; gap: 32px; align-items: center; background: var(--ts-panel); border: 1px solid var(--ts-line); border-radius: var(--ts-radius); padding: 28px; backdrop-filter: blur(18px); min-height: 0; }
+.ts-np-cover-wrap { position: relative; flex: none; width: clamp(180px, 30vh, 320px); aspect-ratio: 1; }
 .ts-np-cover { width: 100%; height: 100%; border-radius: 12px; background: var(--ts-panel3) center/cover; box-shadow: 0 24px 60px rgba(0,0,0,.55); display: flex; align-items: center; justify-content: center; font-size: 64px; color: var(--ts-line); transition: background-image .4s; }
 .ts-np-right { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .ts-np-label { font-size: 11px; text-transform: uppercase; letter-spacing: .12em; color: var(--ts-accent); font-weight: 700; min-height: 16px; }
@@ -216,8 +216,7 @@
 
 @media (max-width: 1180px) {
 	.ts-roomgrid { grid-template-columns: 1fr; }
-	.ts-room { height: auto; }
-	.ts-side { min-height: 420px; }
+	.ts-side { position: static; height: 520px; }
 	.ts-np { flex-direction: column; align-items: stretch; text-align: left; }
 	.ts-np-cover-wrap { width: min(60vw, 280px); margin: 0 auto; }
 }
