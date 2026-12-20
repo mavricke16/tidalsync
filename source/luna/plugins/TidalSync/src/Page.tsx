@@ -1,0 +1,887 @@
+import React from "react";
+
+import { copyInvite, createRoom, joinRoom, leave, refreshRooms, send, tidalProfileName } from "./connection";
+import { DEFAULT_SERVER, settings } from "./settings";
+import {
+	ask,
+	canAdd,
+	canControl,
+	closeConfirm,
+	colorFor,
+	currentItem,
+	expectedPos,
+	initials,
+	isHost,
+	update,
+	updateLobby,
+	useStore,
+	type Item,
+	type Member,
+	type RoomSummary,
+} from "./store";
+import { addCurrent, addFromLink, resync } from "./sync";
+
+// ---------- Petits utilitaires ----------
+const fmt = (ms?: number) => {
+	const s = Math.max(0, (ms || 0) / 1000);
+	return `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+};
+const STATUS: Record<string, string> = { synced: "Synchro", syncing: "Synchronisation…", noTidal: "Tidal non détecté", connecting: "Connexion…", idle: "En attente" };
+const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(" ");
+const useTick = (ms: number) => {
+	const [, f] = React.useReducer((x: number) => x + 1, 0);
+	React.useEffect(() => {
+		const i = setInterval(f, ms);
+		return () => clearInterval(i);
+	}, [ms]);
+};
+
+// Couleur dominante de la pochette (pour teinter la page)
+const accentCache = new Map<string, string>();
+function useAccent(src?: string | null) {
+	const [c, setC] = React.useState<string | null>(src ? accentCache.get(src) ?? null : null);
+	React.useEffect(() => {
+		if (!src) return setC(null);
+		if (accentCache.has(src)) return setC(accentCache.get(src)!);
+		const img = new Image();
+		img.crossOrigin = "anonymous";
+		img.onload = () => {
+			try {
+				const cv = document.createElement("canvas");
+				cv.width = cv.height = 24;
+				const g = cv.getContext("2d")!;
+				g.drawImage(img, 0, 0, 24, 24);
+				const d = g.getImageData(0, 0, 24, 24).data;
+				let best = { s: -1, r: 51, g: 255, b: 238 };
+				for (let i = 0; i < d.length; i += 4) {
+					const r = d[i], gg = d[i + 1], b = d[i + 2];
+					const max = Math.max(r, gg, b), min = Math.min(r, gg, b);
+					const sat = max ? (max - min) / max : 0;
+					const score = sat * (max / 255) * (max > 60 ? 1 : 0.2);
+					if (score > best.s) best = { s: score, r, g: gg, b };
+				}
+				// On éclaircit pour rester lisible sur fond sombre
+				const k = Math.max(1, 170 / Math.max(1, best.r, best.g, best.b));
+				const col = `rgb(${Math.min(255, best.r * k) | 0}, ${Math.min(255, best.g * k) | 0}, ${Math.min(255, best.b * k) | 0})`;
+				accentCache.set(src, col);
+				setC(col);
+			} catch {
+				setC(null);
+			}
+		};
+		img.onerror = () => setC(null);
+		img.src = src;
+	}, [src]);
+	return c;
+}
+
+const Avatar = ({ id, name, size = 30 }: { id?: string; name?: string; size?: number }) => (
+	<span className="ts-avatar" style={{ width: size, height: size, fontSize: Math.round(size * 0.4), background: colorFor(id || name) }} title={name}>
+		{initials(name)}
+	</span>
+);
+const Dot = ({ s }: { s: string }) => <span className={`ts-dot ts-${s}`} />;
+const Thumb = ({ src, size = 44, playing }: { src?: string | null; size?: number; playing?: boolean }) => (
+	<div className="ts-th" style={{ width: size, height: size, backgroundImage: src ? `url("${src}")` : undefined }}>
+		{!src && "♪"}
+		{playing && (
+			<span className="ts-eq">
+				<i />
+				<i />
+				<i />
+			</span>
+		)}
+	</div>
+);
+const I = { plus: "＋", lock: "🔒", globe: "🌐", gear: "⚙", copy: "⧉", prev: "⏮", next: "⏭", sync: "⟳", shuffle: "⤨", crown: "👑" };
+
+function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
+	React.useEffect(() => {
+		const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+		window.addEventListener("keydown", k);
+		return () => window.removeEventListener("keydown", k);
+	}, [onClose]);
+	return (
+		<div className="ts-modal-bg" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+			<div className="ts-modal">
+				<div className="ts-modal-head">
+					<h3>{title}</h3>
+					<button className="ts-icon" onClick={onClose}>
+						✕
+					</button>
+				</div>
+				{children}
+			</div>
+		</div>
+	);
+}
+
+function Segmented<T extends string>({ value, options, onChange }: { value: T; options: [T, string][]; onChange: (v: T) => void }) {
+	return (
+		<div className="ts-seg">
+			{options.map(([v, label]) => (
+				<button key={v} className={cx(v === value && "ts-on")} onClick={() => onChange(v)}>
+					{label}
+				</button>
+			))}
+		</div>
+	);
+}
+
+// ---------- Accueil : créer / rejoindre ----------
+function Lobby() {
+	const st = useStore();
+	const lb = st.lobby;
+	const [name, setName] = React.useState(settings.name || tidalProfileName());
+	const [roomName, setRoomName] = React.useState("");
+	const [isPublic, setPublic] = React.useState(true);
+	const [pw, setPw] = React.useState("");
+	const [code, setCode] = React.useState("");
+	const [joinPw, setJoinPw] = React.useState("");
+	const [server, setServer] = React.useState(settings.serverUrl || DEFAULT_SERVER);
+	const [err, setErr] = React.useState("");
+	const [recent, setRecent] = React.useState(settings.recent || []);
+	const removeRecent = (code?: string) => {
+		const next = code ? recent.filter((r) => r.code !== code) : [];
+		settings.recent = next;
+		if (!code || settings.lastCode === code) {
+			settings.lastCode = "";
+			settings.lastPassword = "";
+		}
+		setRecent(next);
+	};
+
+	React.useEffect(() => {
+		refreshRooms();
+		const i = setInterval(refreshRooms, 6000);
+		return () => clearInterval(i);
+	}, []);
+
+	const busy = !!lb.pending || st.conn === "connecting";
+	const needName = () => {
+		if (!name.trim()) {
+			setErr("Choisis un pseudo.");
+			return true;
+		}
+		setErr("");
+		return false;
+	};
+	const doCreate = () => !needName() && createRoom(name, roomName || `Salle de ${name.trim()}`, isPublic, pw);
+	const doJoin = (c: string, p = "") => !needName() && c.trim() && joinRoom(name, c, p);
+	const saveServer = () => {
+		settings.serverUrl = server.trim() || DEFAULT_SERVER;
+		refreshRooms();
+	};
+
+	return (
+		<div className="ts-lobby">
+			<div className="ts-hero-title">
+				<div className="ts-logo-big">
+					Tidal<span>Sync</span>
+				</div>
+				<p>Écoutez la même musique, au même moment. Chacun avec son Tidal.</p>
+			</div>
+
+			<div className="ts-namebar">
+				<Avatar id={name} name={name || "?"} size={40} />
+				<div style={{ flex: 1 }}>
+					<label>Ton pseudo</label>
+					<input value={name} onChange={(e) => setName(e.target.value)} maxLength={24} placeholder="Comment les autres te voient" />
+				</div>
+			</div>
+
+			<div className="ts-lobby-grid">
+				<div className="ts-card ts-action">
+					<div className="ts-action-icon">{I.plus}</div>
+					<h2>Créer une salle</h2>
+					<input value={roomName} onChange={(e) => setRoomName(e.target.value)} maxLength={40} placeholder={`Salle de ${name.trim() || "…"}`} />
+					<Segmented
+						value={isPublic ? "pub" : "priv"}
+						options={[
+							["pub", `${I.globe} Publique`],
+							["priv", `${I.lock} Privée`],
+						]}
+						onChange={(v) => setPublic(v === "pub")}
+					/>
+					<div className="ts-hint">{isPublic ? "Visible dans la liste ci-dessous." : "Invisible : on la rejoint seulement avec le code."}</div>
+					<input type="password" value={pw} onChange={(e) => setPw(e.target.value)} maxLength={64} placeholder="Mot de passe (facultatif)" />
+					<button className="ts-primary ts-block" onClick={doCreate} disabled={busy}>
+						{lb.pending === "create" ? "Création…" : "Créer et obtenir le code"}
+					</button>
+				</div>
+
+				<div className="ts-card ts-action">
+					<div className="ts-action-icon">#</div>
+					<h2>Rejoindre avec un code</h2>
+					<input
+						className="ts-code-input"
+						value={code}
+						onChange={(e) => setCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8))}
+						onKeyDown={(e) => e.key === "Enter" && doJoin(code)}
+						placeholder="K7P2"
+						spellCheck={false}
+					/>
+					<div className="ts-hint">Le code à 4 caractères que ton ami t'a envoyé.</div>
+					<button className="ts-primary ts-block" onClick={() => doJoin(code)} disabled={busy || code.length < 3}>
+						{lb.pending === "join" ? "Connexion…" : "Rejoindre"}
+					</button>
+					{!!recent.length && (
+						<div className="ts-recent">
+							<span className="ts-hint">Récentes :</span>
+							{recent.map((r) => (
+								<span key={r.code} className="ts-chip-wrap">
+									<button className="ts-chip" onClick={() => doJoin(r.code, r.code === settings.lastCode ? settings.lastPassword : "")} title={`Rejoindre ${r.name} (${r.code})`}>
+										{r.name} <b>{r.code}</b>
+									</button>
+									<button className="ts-chip-x" onClick={() => removeRecent(r.code)} title="Retirer de la liste">
+										✕
+									</button>
+								</span>
+							))}
+							{recent.length > 1 && (
+								<button className="ts-link" onClick={() => removeRecent()}>
+									Tout effacer
+								</button>
+							)}
+						</div>
+					)}
+				</div>
+			</div>
+
+			{(err || st.conn === "error") && <div className="ts-banner ts-bad">{err || st.connMsg}</div>}
+			{st.conn === "connecting" && <div className="ts-banner ts-warn">Connexion au serveur… (jusqu'à une minute s'il se réveille)</div>}
+
+			<div className="ts-card">
+				<div className="ts-row" style={{ marginBottom: 10 }}>
+					<h2 style={{ margin: 0, flex: 1 }}>Salles ouvertes</h2>
+					<button className="ts-icon" onClick={refreshRooms} title="Actualiser">
+						<span className={cx(lb.loading && "ts-spin")}>{I.sync}</span>
+					</button>
+				</div>
+				{lb.error && <div className="ts-hint ts-warn-text">{lb.error}</div>}
+				{!lb.error && !lb.rooms.length && <div className="ts-empty">Aucune salle publique pour l'instant. Crée la première !</div>}
+				<div className="ts-roomlist">
+					{lb.rooms.map((r: RoomSummary) => (
+						<div className="ts-roomrow" key={r.code} onClick={() => doJoin(r.code)}>
+							<Thumb src={r.nowPlaying?.cover} size={48} playing={r.playing} />
+							<div className="ts-meta">
+								<div className="ts-t1">
+									{r.name} {r.locked && <span title="Mot de passe">{I.lock}</span>}
+								</div>
+								<div className="ts-t2">{r.nowPlaying?.title ? `${r.playing ? "▶" : "❚❚"} ${r.nowPlaying.title}${r.nowPlaying.artist ? " — " + r.nowPlaying.artist : ""}` : "En attente de musique"}</div>
+							</div>
+							<div className="ts-stack" title={r.names.join(", ")}>
+								{r.names.slice(0, 4).map((n, i) => (
+									<Avatar key={n + i} id={n} name={n} size={24} />
+								))}
+								<span className="ts-count">{r.members}</span>
+							</div>
+							<button className="ts-ghost">Rejoindre</button>
+						</div>
+					))}
+				</div>
+			</div>
+
+			<details className="ts-advanced">
+				<summary>Avancé</summary>
+				<label>Serveur</label>
+				<div className="ts-row">
+					<input value={server} onChange={(e) => setServer(e.target.value)} placeholder={DEFAULT_SERVER} />
+					<button onClick={saveServer}>Utiliser</button>
+				</div>
+			</details>
+
+			{lb.passwordFor && (
+				<Modal title={`Salle ${lb.passwordFor} : mot de passe`} onClose={() => updateLobby({ passwordFor: "", error: "" })}>
+					<input type="password" autoFocus value={joinPw} onChange={(e) => setJoinPw(e.target.value)} onKeyDown={(e) => e.key === "Enter" && doJoin(lb.passwordFor, joinPw)} placeholder="Mot de passe" />
+					{lb.error && <div className="ts-hint ts-bad-text">{lb.error}</div>}
+					<button className="ts-primary ts-block" style={{ marginTop: 12 }} onClick={() => doJoin(lb.passwordFor, joinPw)}>
+						Entrer
+					</button>
+				</Modal>
+			)}
+		</div>
+	);
+}
+
+// ---------- Salle ----------
+function Progress({ dur }: { dur: number }) {
+	useTick(250);
+	const p = Math.min(expectedPos(), dur || Infinity);
+	const ctrl = canControl();
+	return (
+		<div className="ts-progress">
+			<span>{fmt(p)}</span>
+			<div
+				className={cx("ts-bar", !ctrl && "ts-locked")}
+				onClick={(e) => {
+					if (!ctrl || !dur) return;
+					const r = e.currentTarget.getBoundingClientRect();
+					send({ type: "seek", pos: ((e.clientX - r.left) / r.width) * dur });
+				}}
+			>
+				<div className="ts-barfill" style={{ width: dur ? `${(p / dur) * 100}%` : 0 }} />
+			</div>
+			<span>{fmt(dur)}</span>
+		</div>
+	);
+}
+
+function Reactions() {
+	const st = useStore();
+	useTick(500);
+	const live = st.reactions.filter((r) => Date.now() - r.t < 2600);
+	return (
+		<div className="ts-react-layer">
+			{live.map((r) => (
+				<span key={r.id} className="ts-float" style={{ left: `${r.x}%` }}>
+					<span className="ts-float-emoji">{r.emoji}</span>
+					<span className="ts-float-name">{r.from}</span>
+				</span>
+			))}
+		</div>
+	);
+}
+
+function NowPlaying() {
+	const st = useStore();
+	const r = st.room!;
+	const it = currentItem();
+	const ctrl = canControl();
+	const dur = it?.duration || (st.local?.trackId === it?.id ? st.local?.duration : 0) || 0;
+	return (
+		<div className="ts-np">
+			<div className="ts-np-cover-wrap">
+				<div className="ts-np-cover" style={{ backgroundImage: it?.cover ? `url("${it.cover}")` : undefined }}>
+					{!it?.cover && <span>♪</span>}
+				</div>
+				<Reactions />
+			</div>
+			<div className="ts-np-right">
+				<div className="ts-np-label">{r.playing ? "En lecture" : it ? "En pause" : ""}</div>
+				<div className="ts-np-title">{it ? it.title || `Morceau ${it.id}` : r.ended ? "File terminée" : "Rien en cours"}</div>
+				<div className="ts-np-artist">{it ? it.artist || "" : "Clic droit sur un titre dans Tidal → « TidalSync : ajouter »"}</div>
+				{it?.addedBy && (
+					<div className="ts-np-by">
+						<Avatar id={it.addedById} name={it.addedBy} size={20} /> ajouté par <b>{it.addedBy}</b>
+					</div>
+				)}
+				<Progress dur={dur} />
+				<div className="ts-controls">
+					<button className="ts-icon ts-ctl" disabled={!ctrl} onClick={() => send({ type: "prev" })} title="Précédent">
+						{I.prev}
+					</button>
+					<button className="ts-big" disabled={!ctrl} onClick={() => send({ type: r.playing ? "pause" : "play" })} title="Lecture / pause">
+						{r.playing ? "❚❚" : "▶"}
+					</button>
+					<button className="ts-icon ts-ctl" disabled={!ctrl} onClick={() => send({ type: "next" })} title="Suivant">
+						{I.next}
+					</button>
+				</div>
+				<div className="ts-reactbar">
+					{st.reactionList.map((e) => (
+						<button key={e} className="ts-react-btn" onClick={() => send({ type: "react", emoji: e })}>
+							{e}
+						</button>
+					))}
+				</div>
+				<div className="ts-row ts-np-actions">
+					<button className="ts-ghost" disabled={!it} onClick={() => send({ type: "voteSkip" })}>
+						Voter pour passer · {r.skipVotes}/{r.skipNeeded}
+					</button>
+					<button className="ts-ghost" onClick={resync} title="Relance le morceau de la salle et se recale">
+						{I.sync} Me resynchroniser
+					</button>
+				</div>
+			</div>
+		</div>
+	);
+}
+
+function AddBar() {
+	const st = useStore();
+	const [v, setV] = React.useState("");
+	const go = () => {
+		const t = v.trim();
+		if (!t) return;
+		if (/tidal\.com|^(track|album|playlist|mix)\/|^\d+$/i.test(t)) {
+			addFromLink(t);
+			setV("");
+		} else send({ type: "search", q: t });
+	};
+	if (!canAdd()) return <div className="ts-addbar ts-hint">Seul l'hôte ajoute des morceaux dans cette salle.</div>;
+	return (
+		<div className="ts-addbar">
+			<input value={v} onChange={(e) => setV(e.target.value)} onKeyDown={(e) => e.key === "Enter" && go()} placeholder="Coller un lien Tidal (morceau, album, playlist)…" />
+			<button className="ts-primary" onClick={go}>
+				Ajouter
+			</button>
+			<button onClick={() => addCurrent()} disabled={!st.local?.trackId} title="Ajouter le morceau que tu écoutes dans Tidal">
+				+ Ce que j'écoute
+			</button>
+		</div>
+	);
+}
+
+function QueueRow({ q, i }: { q: Item; i: number }) {
+	const st = useStore();
+	const r = st.room!;
+	const ctrl = canControl();
+	const current = i === r.current && !r.ended;
+	const mine = q.addedById === st.you;
+	const [over, setOver] = React.useState(false);
+	return (
+		<div
+			className={cx("ts-track", current && "ts-current", over && "ts-dragover")}
+			draggable={ctrl && !current}
+			onDragStart={(e) => e.dataTransfer.setData("text/ts-uid", q.uid)}
+			onDragOver={(e) => {
+				if (!ctrl) return;
+				e.preventDefault();
+				setOver(true);
+			}}
+			onDragLeave={() => setOver(false)}
+			onDrop={(e) => {
+				setOver(false);
+				const uid = e.dataTransfer.getData("text/ts-uid");
+				if (uid && uid !== q.uid) send({ type: "move", uid, to: i });
+			}}
+			onDoubleClick={() => ctrl && send({ type: "playIndex", uid: q.uid })}
+		>
+			<Thumb src={q.cover} size={40} playing={current && r.playing} />
+			<div className="ts-meta">
+				<div className="ts-t1">
+					{q.title || `Morceau ${q.id}`} {q.pinned && r.settings.queueMode === "fair" && <span className="ts-tag">juste après</span>}
+				</div>
+				<div className="ts-t2">{q.artist || "…"}</div>
+			</div>
+			<Avatar id={q.addedById} name={q.addedBy} size={20} />
+			<span className="ts-dur">{q.duration ? fmt(q.duration) : ""}</span>
+			<div className="ts-acts">
+				{ctrl && !current && (
+					<button className="ts-icon" title="Lire maintenant" onClick={() => send({ type: "playIndex", uid: q.uid })}>
+						▶
+					</button>
+				)}
+				{(ctrl || (mine && i > r.current)) && !current && (
+					<button className="ts-icon" title="Retirer" onClick={() => send({ type: "remove", uid: q.uid })}>
+						✕
+					</button>
+				)}
+			</div>
+		</div>
+	);
+}
+
+function QueueTab() {
+	const st = useStore();
+	const r = st.room!;
+	const ctrl = canControl();
+	const played = r.queue.map((q, i) => ({ q, i })).filter(({ i }) => (r.ended ? i <= r.current : i < r.current));
+	const cur = !r.ended && r.current >= 0 && r.queue[r.current] ? [{ q: r.queue[r.current], i: r.current }] : [];
+	const next = r.queue.map((q, i) => ({ q, i })).filter(({ i }) => i > r.current);
+	return (
+		<div className="ts-tabbody">
+			<div className="ts-row ts-qhead">
+				<span className={cx("ts-badge", r.settings.queueMode === "fair" && "ts-badge-on")} title="Réglable par l'hôte">
+					{r.settings.queueMode === "fair" ? "Chacun son tour" : "File normale"}
+				</span>
+				<div style={{ flex: 1 }} />
+				<button className="ts-icon" disabled={!ctrl || next.length < 2} onClick={() => send({ type: "shuffle" })} title="Mélanger la suite">
+					{I.shuffle}
+				</button>
+				<button className="ts-icon" disabled={!ctrl || !next.length} onClick={async () => (await ask({ title: "Vider la file ?", message: `Les ${next.length} morceaux à suivre seront retirés. Le morceau en cours continue.`, ok: "Vider", danger: true, icon: "🗑" })) && send({ type: "clear" })} title="Vider la suite">
+					🗑
+				</button>
+			</div>
+			{st.results && (
+				<div className="ts-results">
+					<div className="ts-row">
+						<span className="ts-section" style={{ flex: 1 }}>
+							Résultats
+						</span>
+						<button className="ts-icon" onClick={() => update({ results: null })}>
+							✕
+						</button>
+					</div>
+					{st.results.error && <div className="ts-hint ts-warn-text">{st.results.error}</div>}
+					{st.results.results?.map((t: any) => (
+						<div className="ts-track" key={t.id}>
+							<Thumb src={t.cover} size={34} />
+							<div className="ts-meta">
+								<div className="ts-t1">{t.title}</div>
+								<div className="ts-t2">{t.artist}</div>
+							</div>
+							<button className="ts-icon" onClick={() => send({ type: "add", tracks: [t] })}>
+								{I.plus}
+							</button>
+						</div>
+					))}
+				</div>
+			)}
+			<div className="ts-scroll">
+				{cur.length > 0 && <div className="ts-section">En cours</div>}
+				{cur.map(({ q, i }) => (
+					<QueueRow key={q.uid} q={q} i={i} />
+				))}
+				<div className="ts-section">À suivre{next.length ? ` · ${next.length}` : ""}</div>
+				{next.length ? next.map(({ q, i }) => <QueueRow key={q.uid} q={q} i={i} />) : <div className="ts-empty">Rien à suivre. Clic droit sur un morceau dans Tidal → « TidalSync : ajouter ».</div>}
+				{played.length > 0 && (
+					<details className="ts-played-block">
+						<summary className="ts-section">Déjà joués · {played.length}</summary>
+						{played
+							.slice()
+							.reverse()
+							.map(({ q }) => (
+								<div key={q.uid} className="ts-track ts-played">
+									<Thumb src={q.cover} size={34} />
+									<div className="ts-meta">
+										<div className="ts-t1">{q.title || `Morceau ${q.id}`}</div>
+										<div className="ts-t2">{q.artist}</div>
+									</div>
+									{canAdd() && (
+										<button className="ts-icon" title="Remettre dans la file" onClick={() => send({ type: "add", tracks: [q] })}>
+											{I.plus}
+										</button>
+									)}
+									{ctrl && (
+										<button className="ts-icon" title="Rejouer maintenant" onClick={() => send({ type: "playIndex", uid: q.uid })}>
+											▶
+										</button>
+									)}
+								</div>
+							))}
+					</details>
+				)}
+			</div>
+		</div>
+	);
+}
+
+function ChatTab() {
+	const st = useStore();
+	const [v, setV] = React.useState("");
+	const ref = React.useRef<HTMLDivElement>(null);
+	React.useEffect(() => {
+		if (ref.current) ref.current.scrollTop = 1e9;
+	}, [st.chat.length]);
+	const go = () => {
+		if (v.trim()) send({ type: "chat", text: v.trim() });
+		setV("");
+	};
+	return (
+		<div className="ts-tabbody">
+			<div className="ts-scroll ts-chat" ref={ref}>
+				{!st.chat.length && <div className="ts-empty">Dites bonjour 👋</div>}
+				{st.chat.map((c, i) =>
+					c.system ? (
+						<div key={i} className="ts-sys">
+							{c.text}
+						</div>
+					) : (
+						<div key={i} className={cx("ts-msg", c.fromId === st.you && "ts-mine")}>
+							<Avatar id={c.fromId} name={c.from} size={26} />
+							<div className="ts-bubble">
+								<div className="ts-msg-head">
+									<b style={{ color: colorFor(c.fromId || c.from) }}>{c.from}</b>
+									<span>{new Date(c.t).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}</span>
+								</div>
+								<div className="ts-msg-text">{c.text}</div>
+							</div>
+						</div>
+					),
+				)}
+			</div>
+			<div className="ts-row ts-chat-input">
+				<input value={v} onChange={(e) => setV(e.target.value)} onKeyDown={(e) => e.key === "Enter" && go()} maxLength={500} placeholder="Message…" />
+				<button className="ts-primary" onClick={go}>
+					Envoyer
+				</button>
+			</div>
+		</div>
+	);
+}
+
+const latencyClass = (ms?: number | null) => (ms == null ? "" : ms < 120 ? "ts-good" : ms < 300 ? "ts-mid" : "ts-badl");
+
+function MemberRow({ m }: { m: Member }) {
+	const st = useStore();
+	const r = st.room!;
+	const host = isHost();
+	const isMe = m.id === st.you;
+	const rtt = isMe ? st.rtt : m.rtt;
+	return (
+		<div className="ts-member">
+			<div className="ts-avatar-wrap">
+				<Avatar id={m.id} name={m.name} size={34} />
+				<Dot s={m.status} />
+			</div>
+			<div className="ts-meta">
+				<div className="ts-t1">
+					{m.name}
+					{isMe && <span className="ts-muted"> (toi)</span>} {m.id === r.hostId && <span title="Hôte">{I.crown}</span>} {m.follow && <span title="Mode DJ">🎧</span>}
+				</div>
+				<div className="ts-t2" title={m.statusMsg}>
+					{STATUS[m.status] || "…"}
+					{m.statusMsg ? ` · ${m.statusMsg}` : ""}
+				</div>
+			</div>
+			{rtt != null && (
+				<span className={cx("ts-latency", latencyClass(rtt))} title="Latence avec le serveur">
+					{rtt} ms
+				</span>
+			)}
+			{host && !isMe && (
+				<div className="ts-acts ts-acts-visible">
+					<button className="ts-icon" title="Donner le rôle d'hôte" onClick={async () => (await ask({ title: `Donner le rôle d'hôte à ${m.name} ?`, message: "Il pourra changer les réglages de la salle et retirer des membres. Tu ne seras plus l'hôte.", ok: "Donner", icon: "👑" })) && send({ type: "giveHost", id: m.id })}>
+						{I.crown}
+					</button>
+					<button className="ts-icon" title="Retirer de la salle" onClick={async () => (await ask({ title: `Retirer ${m.name} ?`, message: "Il sera déconnecté de la salle. Il pourra revenir s'il a le code.", ok: "Retirer", danger: true, icon: "🚪" })) && send({ type: "kick", id: m.id })}>
+						✕
+					</button>
+				</div>
+			)}
+		</div>
+	);
+}
+
+function MembersTab() {
+	const st = useStore();
+	const r = st.room!;
+	const ctrl = canControl();
+	const [auto, setAuto] = React.useState(settings.autoFollow);
+	return (
+		<div className="ts-tabbody">
+			<div className="ts-scroll">
+				{r.members.map((m) => (
+					<MemberRow key={m.id} m={m} />
+				))}
+				<div className="ts-section" style={{ marginTop: 18 }}>
+					Mon Tidal
+				</div>
+				<div className="ts-mysync">
+					<Dot s={st.sync} />
+					<span>{(STATUS[st.sync] || st.sync) + (st.syncMsg ? " — " + st.syncMsg : "")}</span>
+				</div>
+				<label className="ts-switch" title="Quand tu changes de morceau, mets pause ou avances dans Tidal, toute la salle suit">
+					<input type="checkbox" checked={auto} disabled={!ctrl} onChange={(e) => setAuto((settings.autoFollow = e.target.checked))} />
+					<span>Mes changements dans Tidal sont suivis par la salle</span>
+				</label>
+				<label className="ts-switch" title="Tout ce que tu fais dans Tidal est envoyé à la salle, en permanence">
+					<input type="checkbox" checked={st.follow} disabled={!ctrl} onChange={(e) => update({ follow: e.target.checked })} />
+					<span>Mode DJ : mon Tidal mène la salle en permanence</span>
+				</label>
+				<button className="ts-ghost" style={{ marginTop: 10 }} onClick={resync}>
+					{I.sync} Me resynchroniser
+				</button>
+			</div>
+		</div>
+	);
+}
+
+function SettingsModal({ onClose }: { onClose: () => void }) {
+	const st = useStore();
+	const r = st.room!;
+	const [name, setName] = React.useState(r.name);
+	const [isPublic, setPublic] = React.useState(r.isPublic);
+	const [pw, setPw] = React.useState("");
+	const [changePw, setChangePw] = React.useState(false);
+	const [control, setControl] = React.useState(r.settings.control);
+	const [add, setAdd] = React.useState(r.settings.add);
+	const [mode, setMode] = React.useState(r.settings.queueMode);
+	const save = () => {
+		send({ type: "settings", name, isPublic, control, add, queueMode: mode, ...(changePw ? { password: pw } : {}) });
+		onClose();
+	};
+	return (
+		<Modal title="Réglages de la salle" onClose={onClose}>
+			<label>Nom</label>
+			<input value={name} onChange={(e) => setName(e.target.value)} maxLength={40} />
+			<label>Visibilité</label>
+			<Segmented
+				value={isPublic ? "pub" : "priv"}
+				options={[
+					["pub", `${I.globe} Publique`],
+					["priv", `${I.lock} Privée`],
+				]}
+				onChange={(v) => setPublic(v === "pub")}
+			/>
+			<label>Mot de passe {r.locked ? "(actif)" : "(aucun)"}</label>
+			{changePw ? (
+				<input type="password" value={pw} onChange={(e) => setPw(e.target.value)} placeholder="Laisser vide pour retirer le mot de passe" autoFocus />
+			) : (
+				<button className="ts-ghost" onClick={() => setChangePw(true)}>
+					{r.locked ? "Changer ou retirer" : "Ajouter un mot de passe"}
+				</button>
+			)}
+			<label>Qui contrôle la lecture (pause, suivant, avancer)</label>
+			<Segmented
+				value={control}
+				options={[
+					["all", "Tout le monde"],
+					["host", "Seulement moi"],
+				]}
+				onChange={setControl}
+			/>
+			<label>Qui peut ajouter des morceaux</label>
+			<Segmented
+				value={add}
+				options={[
+					["all", "Tout le monde"],
+					["host", "Seulement moi"],
+				]}
+				onChange={setAdd}
+			/>
+			<label>Ordre de la file</label>
+			<Segmented
+				value={mode}
+				options={[
+					["normal", "Dans l'ordre d'ajout"],
+					["fair", "Chacun son tour"],
+				]}
+				onChange={setMode}
+			/>
+			<div className="ts-hint">« Chacun son tour » alterne les morceaux de chaque personne, pour que personne ne monopolise la file.</div>
+			<button className="ts-primary ts-block" style={{ marginTop: 16 }} onClick={save}>
+				Enregistrer
+			</button>
+		</Modal>
+	);
+}
+
+function RoomView() {
+	const st = useStore();
+	const r = st.room!;
+	const it = currentItem();
+	const accent = useAccent(it?.cover);
+	const [tab, setTab] = React.useState<"queue" | "chat" | "members">("queue");
+	const [showSettings, setShowSettings] = React.useState(false);
+	React.useEffect(() => {
+		if (tab === "chat" && st.unread) update({ unread: 0 });
+	}, [tab, st.unread]);
+	const upcoming = Math.max(0, r.queue.length - r.current - 1);
+	const style = { "--ts-accent": accent || "#33ffee", "--ts-cover": it?.cover ? `url("${it.cover}")` : "none" } as React.CSSProperties;
+	return (
+		<div className="ts-room" style={style}>
+			<div className="ts-backdrop" />
+			<div className="ts-roomhead">
+				<div className="ts-roomtitle">
+					<div className="ts-roomname">
+						{r.name} <span className="ts-vis">{r.isPublic ? `${I.globe} publique` : `${I.lock} privée`}</span>
+					</div>
+					<button className="ts-codechip" onClick={copyInvite} title="Copier l'invitation">
+						code <b>{r.code}</b> <span>{I.copy}</span>
+					</button>
+				</div>
+				<div style={{ flex: 1 }} />
+				<span className="ts-pill">
+					<Dot s={st.conn === "online" ? st.sync : st.conn} />
+					{st.conn === "online" ? STATUS[st.sync] || st.sync : st.connMsg || st.conn}
+				</span>
+				<button className="ts-primary" onClick={copyInvite}>
+					Inviter
+				</button>
+				{isHost() && (
+					<button className="ts-ghost" onClick={() => setShowSettings(true)} title="Réglages de la salle">
+						{I.gear} Réglages
+					</button>
+				)}
+				<button className="ts-ghost" onClick={async () => (await ask({ title: "Quitter la salle ?", message: r.members.length > 1 ? (isHost() ? "Le rôle d'hôte passera automatiquement à quelqu'un d'autre." : "Tu pourras revenir avec le même code.") : "Tu es seul : la salle disparaîtra après un moment.", ok: "Quitter", danger: true, icon: "👋" })) && leave()}>
+					Quitter
+				</button>
+			</div>
+
+			<div className="ts-roomgrid">
+				<div className="ts-main">
+					<NowPlaying />
+					<AddBar />
+				</div>
+				<div className="ts-side">
+					<div className="ts-tabs">
+						<button className={cx(tab === "queue" && "ts-on")} onClick={() => setTab("queue")}>
+							File {upcoming ? <span className="ts-num">{upcoming}</span> : null}
+						</button>
+						<button className={cx(tab === "chat" && "ts-on")} onClick={() => setTab("chat")}>
+							Chat {st.unread && tab !== "chat" ? <span className="ts-num ts-num-hot">{st.unread}</span> : null}
+						</button>
+						<button className={cx(tab === "members" && "ts-on")} onClick={() => setTab("members")}>
+							Membres <span className="ts-num">{r.members.length}</span>
+						</button>
+					</div>
+					{tab === "queue" && <QueueTab />}
+					{tab === "chat" && <ChatTab />}
+					{tab === "members" && <MembersTab />}
+				</div>
+			</div>
+			{showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
+		</div>
+	);
+}
+
+function ConfirmDialog() {
+	const st = useStore();
+	const c = st.confirm;
+	React.useEffect(() => {
+		if (!c) return;
+		const k = (e: KeyboardEvent) => {
+			if (e.key === "Escape") closeConfirm(false);
+			if (e.key === "Enter") closeConfirm(true);
+		};
+		window.addEventListener("keydown", k);
+		return () => window.removeEventListener("keydown", k);
+	}, [c]);
+	if (!c) return null;
+	return (
+		<div className="ts-modal-bg" onMouseDown={(e) => e.target === e.currentTarget && closeConfirm(false)}>
+			<div className="ts-modal ts-confirm">
+				{c.icon && <div className={cx("ts-confirm-icon", c.danger && "ts-danger-icon")}>{c.icon}</div>}
+				<h3>{c.title}</h3>
+				{c.message && <p>{c.message}</p>}
+				<div className="ts-confirm-actions">
+					<button className="ts-ghost" onClick={() => closeConfirm(false)}>
+						Annuler
+					</button>
+					<button className={c.danger ? "ts-danger" : "ts-primary"} onClick={() => closeConfirm(true)} autoFocus>
+						{c.ok}
+					</button>
+				</div>
+			</div>
+		</div>
+	);
+}
+
+function Toast() {
+	const st = useStore();
+	const [visible, setVisible] = React.useState(false);
+	React.useEffect(() => {
+		if (!st.toast) return;
+		setVisible(true);
+		const t = setTimeout(() => setVisible(false), st.toast.kind === "info" ? 2800 : 4500);
+		return () => clearTimeout(t);
+	}, [st.toast?.t]);
+	return visible && st.toast ? <div className={cx("ts-toast", st.toast.kind === "info" && "ts-toast-info")}>{st.toast.msg}</div> : null;
+}
+
+export function TidalSyncPage() {
+	const st = useStore();
+	return (
+		<div className="ts-root">
+			{st.room ? (
+				<RoomView />
+			) : st.conn === "reconnecting" ? (
+				<div className="ts-center">
+					<div className="ts-spinner" />
+					<div>Reconnexion à la salle {settings.lastCode}…</div>
+					<div className="ts-hint">{st.connMsg}</div>
+					<button className="ts-ghost" onClick={leave}>
+						Annuler
+					</button>
+				</div>
+			) : (
+				<Lobby />
+			)}
+			<ConfirmDialog />
+			<Toast />
+		</div>
+	);
+}

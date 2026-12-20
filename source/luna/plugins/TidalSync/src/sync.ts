@@ -1,0 +1,265 @@
+import { Album, MediaItem, PlayState, Playlist, redux, safeInterval } from "@luna/lib";
+
+import { send } from "./connection";
+import { trace, unloads } from "./index.safe";
+import { settings } from "./settings";
+import { canControl, currentItem, expectedPos, state, toast, update, type Local } from "./store";
+
+// ---- Lecture de l'état de Tidal ----
+// Position en secondes : lecteur en direct si dispo (Luna récent), sinon état Redux extrapolé.
+function livePosition(): number {
+	const live = (PlayState as any).currentTime;
+	if (typeof live === "number" && !isNaN(live) && live > 0) return live;
+	const pc: any = PlayState.playbackControls;
+	let t = pc?.latestCurrentTime ?? 0;
+	if (pc?.playbackState === "PLAYING" && pc.latestCurrentTimeSyncTimestamp) t += (Date.now() - pc.latestCurrentTimeSyncTimestamp) / 1000;
+	return t;
+}
+function readLocal(): Local {
+	const ctx: any = PlayState.playbackContext;
+	const trackId = ctx?.actualProductId != null ? String(ctx.actualProductId) : null;
+	const tItem: any = trackId ? (redux.store.getState() as any).content?.mediaItems?.[trackId]?.item : undefined;
+	const durationSec = ctx?.actualDuration ?? tItem?.duration ?? 0;
+	return {
+		trackId,
+		playing: PlayState.playing,
+		position: livePosition() * 1000,
+		duration: durationSec * 1000,
+		title: tItem ? tItem.title + (tItem.version ? ` (${tItem.version})` : "") : undefined,
+		artist: tItem?.artists?.map((a: any) => a.name).join(", ") || tItem?.artist?.name,
+	};
+}
+
+// Infos d'un morceau pour le serveur (titre, artiste, durée en ms, pochette)
+export async function trackInfo(mediaItem: MediaItem) {
+	const t: any = mediaItem.tidalItem;
+	let cover: string | undefined;
+	try {
+		cover = await mediaItem.coverUrl({ res: "320" } as any);
+	} catch {}
+	return {
+		id: String(mediaItem.id),
+		title: t.title + (t.version ? ` (${t.version})` : ""),
+		artist: t.artists?.map((a: any) => a.name).join(", ") || t.artist?.name,
+		duration: (mediaItem.duration ?? 0) * 1000,
+		cover,
+	};
+}
+
+export async function collectTracks(collection: { mediaItems: () => Promise<AsyncIterable<MediaItem> | Iterable<MediaItem>> }, max = 500) {
+	const out = [];
+	for await (const mi of await collection.mediaItems()) {
+		if (mi.contentType !== "track") continue;
+		out.push(await trackInfo(mi));
+		if (out.length >= max) break;
+	}
+	return out;
+}
+
+// Ajoute à la file un lien Tidal (morceau, album, playlist) en le résolvant directement dans Tidal.
+export async function addFromLink(link: string, next = false) {
+	const m = link.trim().match(/(track|album|playlist|mix)\/([A-Za-z0-9-]+)/i) ?? (/^\d+$/.test(link.trim()) ? [, "track", link.trim()] : null);
+	if (!m) return toast("Lien Tidal non reconnu. Exemple : https://tidal.com/browse/track/12345678");
+	const [, type, id] = m as string[];
+	try {
+		let tracks: any[] = [];
+		if (type.toLowerCase() === "track") {
+			const mi = await MediaItem.fromId(id);
+			if (!mi) return toast("Morceau introuvable.");
+			tracks = [await trackInfo(mi)];
+		} else if (type.toLowerCase() === "album") {
+			const album = await Album.fromId(id);
+			if (!album) return toast("Album introuvable.");
+			tracks = await collectTracks(album);
+		} else {
+			const pl = await Playlist.fromId(id);
+			if (!pl) return toast("Playlist introuvable.");
+			tracks = await collectTracks(pl);
+		}
+		if (!tracks.length) return toast("Aucun morceau trouvé.");
+		send({ type: next ? "addNext" : "add", tracks });
+	} catch (e) {
+		trace.err.withContext("addFromLink")(e);
+		toast("Impossible de lire ce lien.");
+	}
+}
+
+export async function addCurrent(next = false) {
+	const mi = await MediaItem.fromPlaybackContext();
+	if (!mi) return toast("Aucun morceau en cours dans Tidal.");
+	send({ type: next ? "addNext" : "add", tracks: [await trackInfo(mi)] });
+}
+
+// ---- Détection des actions faites à la main dans Tidal ----
+// Quand quelqu'un change de morceau, met pause ou avance dans Tidal (sans passer par la page TidalSync),
+// la salle suit automatiquement. Nos propres commandes sont marquées pour ne pas être prises pour des actions.
+let selfFlag = false;
+let lastSelfAt = 0;
+let userIntentAt = 0;
+let deniedToastAt = 0;
+export function self<T>(fn: () => T): T {
+	selfFlag = true;
+	lastSelfAt = Date.now();
+	try {
+		return fn();
+	} finally {
+		selfFlag = false;
+	}
+}
+const USER_ACTIONS = [
+	"playQueue/ADD_NOW",
+	"playQueue/ADD_NOW_REST_OF_TRACK_LIST",
+	"playQueue/ADD_TRACK_LIST_TO_PLAY_QUEUE",
+	"playQueue/MOVE_NEXT",
+	"playQueue/MOVE_PREVIOUS",
+	"playQueue/MOVE_TO",
+	"playbackControls/PLAY",
+	"playbackControls/PAUSE",
+	"playbackControls/TOGGLE_PLAYBACK",
+	"playbackControls/SEEK",
+	"playbackControls/SEEK_BACKWARDS",
+	"playbackControls/SEEK_FORWARDS",
+	"playbackControls/SKIP_NEXT",
+	"playbackControls/SKIP_PREVIOUS",
+	"playbackControls/START_AT",
+];
+function onUserAction() {
+	if (selfFlag || Date.now() - lastSelfAt < 900) return;
+	// Fin naturelle d'un morceau : Tidal enchaîne tout seul, ce n'est pas une action de l'utilisateur
+	const l = readLocal();
+	if (l.duration > 0 && l.position > l.duration - 3000) return;
+	userIntentAt = Date.now();
+}
+for (const type of USER_ACTIONS) {
+	try {
+		redux.intercept(type as any, unloads, onUserAction);
+	} catch (e) {
+		trace.err.withContext("intercept " + type)(e);
+	}
+}
+
+// ---- Boucle de synchro ----
+const last: Record<string, number> = {};
+const ago = (k: string) => Date.now() - (last[k] ?? 0);
+const reported = new Set<string>();
+let lastStatus = "";
+let busy = false;
+let forceResync = false;
+
+// Bouton « Me resynchroniser » : relance le morceau de la salle et se recale tout de suite
+export function resync() {
+	for (const k of Object.keys(last)) delete last[k];
+	reported.clear();
+	userIntentAt = 0;
+	forceResync = true;
+	toast("Resynchronisation…", "info");
+}
+
+function report(sync: string, syncMsg = "") {
+	update({ sync, syncMsg });
+	const key = sync + syncMsg + state.follow;
+	if (key !== lastStatus) {
+		lastStatus = key;
+		send({ type: "status", status: sync, msg: syncMsg, follow: state.follow });
+	}
+}
+
+async function act(key: string, cooldown: number, fn: () => unknown) {
+	if (ago(key) < cooldown) return;
+	last[key] = Date.now();
+	try {
+		await fn();
+	} catch (e) {
+		trace.err.withContext(key)(e);
+	}
+}
+
+async function tick() {
+	if (busy) return;
+	busy = true;
+	try {
+		const local = readLocal();
+		update({ local });
+		const r = state.room;
+		if (!r) return void (lastStatus = "");
+		const item = currentItem();
+
+		// Le premier à lire le morceau complète les infos de la file
+		if (item && local.trackId === item.id && (!item.title || !item.duration) && !reported.has(item.id)) {
+			reported.add(item.id);
+			const mi = await MediaItem.fromId(item.id);
+			if (mi) send({ type: "trackInfo", ...(await trackInfo(mi)) });
+		}
+
+		// Dès que la salle a pris en compte mon changement, je rends la main (pas de bras de fer avec les autres)
+		if (userIntentAt && Date.now() - userIntentAt > 1200 && item && local.trackId === item.id && local.playing === r.playing && Math.abs(local.position - expectedPos()) < 2000) userIntentAt = 0;
+		const recentIntent = userIntentAt > lastSelfAt && Date.now() - userIntentAt < 6000;
+		const leading = canControl() && (state.follow || (settings.autoFollow && recentIntent));
+		if (recentIntent && !canControl() && Date.now() - deniedToastAt > 8000 && Date.now() - userIntentAt < 1500) {
+			deniedToastAt = Date.now();
+			toast("L'hôte contrôle la lecture : ton changement est annulé.");
+		}
+		if (leading) {
+			// Mode DJ, ou changement fait à la main dans Tidal : ça part vers la salle
+			if (local.trackId && local.trackId !== item?.id) {
+				if (ago("fTrack") > 3000) {
+					last.fTrack = Date.now();
+					const nextItem = r.queue[r.current + 1];
+					const prevItem = r.queue[r.current - 1];
+					if (nextItem?.id === local.trackId) send({ type: "next" });
+					else if (prevItem?.id === local.trackId) send({ type: "prev" });
+					else {
+						const mi = await MediaItem.fromId(local.trackId);
+						const info = mi ? await trackInfo(mi) : { id: local.trackId };
+						send({ type: "playNow", track: info, pos: local.position, playing: local.playing });
+					}
+				}
+			} else if (item) {
+				if (local.playing !== r.playing && ago("fPlay") > 1000) {
+					last.fPlay = Date.now();
+					send({ type: "seek", pos: local.position });
+					send({ type: local.playing ? "play" : "pause" });
+				} else if (Math.abs(local.position - expectedPos()) > 1500 && ago("fSeek") > 2000) {
+					last.fSeek = Date.now();
+					send({ type: "seek", pos: local.position });
+				}
+			}
+			return report("synced", state.follow ? "Ton Tidal pilote la salle" : "Ton changement est envoyé à la salle");
+		}
+
+		if (!item) {
+			if (local.playing && r.queue.length) await act("idlePause", 5000, () => self(() => PlayState.pause()));
+			return report("synced", r.queue.length ? "File terminée" : "File vide");
+		}
+		const exp = expectedPos();
+		const dur = item.duration || local.duration;
+		if (local.trackId !== item.id) {
+			report("syncing", "Changement de morceau…");
+			return act("play", 4000, async () => {
+				const mi = await MediaItem.fromId(item.id);
+				if (!mi) return toast("Ce morceau n'est pas disponible dans ton Tidal.");
+				self(() => mi.play());
+			});
+		}
+		const ending = r.playing && dur > 0 && exp > dur - 1500;
+		if (r.playing !== local.playing && !ending) {
+			report("syncing", r.playing ? "Reprise…" : "Pause…");
+			return act(r.playing ? "resume" : "pause", 1200, () => self(() => (r.playing ? PlayState.play() : PlayState.pause())));
+		}
+		const drift = local.position - exp;
+		if (forceResync) {
+			forceResync = false;
+			report("syncing", "Resynchronisation…");
+			return act("seek", 0, () => self(() => PlayState.seek((exp + (r.playing ? settings.seekLatencyMs : 0)) / 1000)));
+		}
+		if (Math.abs(drift) > 800 && (!dur || exp < dur - 2500)) {
+			report("syncing", `Recalage (${(drift / 1000).toFixed(1)} s)`);
+			return act("seek", 2000, () => self(() => PlayState.seek((exp + (r.playing ? settings.seekLatencyMs : 0)) / 1000)));
+		}
+		report("synced", `Écart ${(drift / 1000).toFixed(1)} s`);
+	} finally {
+		busy = false;
+	}
+}
+
+safeInterval(unloads, () => void tick(), 500);

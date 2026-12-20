@@ -1,0 +1,442 @@
+// TidalSync — serveur de synchronisation
+// Lance : node server.js   (port par défaut 8787, ou variable PORT)
+// Optionnel : TIDAL_CLIENT_ID / TIDAL_CLIENT_SECRET (developer.tidal.com) pour la recherche
+// et les infos des morceaux ; COUNTRY=FR pour le pays du catalogue.
+
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { WebSocketServer } from 'ws';
+import { randomUUID, randomInt } from 'node:crypto';
+import { tidalApi } from './lib/tidalApi.js';
+import { installGuard } from './lib/guard.js';
+const guard = installGuard('TidalSync-Serveur');
+
+const PORT = Number(process.env.PORT || 8787);
+const VERSION = 2;
+const rooms = new Map();
+const REACTIONS = ['🔥', '❤️', '😂', '😮', '👏', '🎉', '💀', '🥶', '🕺', '😭'];
+const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+const now = () => Date.now();
+const clean = (s, max) => String(s ?? '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, max);
+const normCode = (s) => clean(s, 32).toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+
+function parseTrackRef(input) {
+  const s = String(input ?? '').trim();
+  const m = s.match(/(track|album|playlist|mix)\/([A-Za-z0-9-]+)/i);
+  if (m) return { type: m[1].toLowerCase(), id: m[2] };
+  if (/^\d+$/.test(s)) return { type: 'track', id: s };
+  return null;
+}
+
+function newCode() {
+  for (let n = 0; n < 1000; n++) {
+    let c = '';
+    for (let i = 0; i < 4; i++) c += CODE_CHARS[randomInt(CODE_CHARS.length)];
+    if (!rooms.has(c)) return c;
+  }
+  return randomUUID().slice(0, 6).toUpperCase();
+}
+
+function newRoom({ code, name, isPublic = false, password = '' }) {
+  return {
+    code, name: name || `Salle ${code}`, isPublic, password, hostId: null, members: new Map(),
+    queue: [], current: -1, ended: false, playing: false, startedAt: 0, pausedPos: 0,
+    settings: { control: 'all', add: 'all', queueMode: 'normal' },
+    chat: [], history: [], skipVotes: new Set(), createdAt: now(), emptySince: 0,
+  };
+}
+
+const position = (r) => (r.playing ? now() - r.startedAt : r.pausedPos);
+const currentItem = (r) => (r.ended ? null : r.queue[r.current] || null);
+const isHost = (r, m) => m && m.id === r.hostId;
+const canControl = (r, m) => m && (isHost(r, m) || r.settings.control === 'all');
+const canAdd = (r, m) => m && (isHost(r, m) || r.settings.add === 'all');
+
+function roomSummary(r) {
+  const it = currentItem(r);
+  return {
+    code: r.code, name: r.name, locked: !!r.password, members: r.members.size,
+    names: [...r.members.values()].slice(0, 5).map((m) => m.name),
+    playing: r.playing, nowPlaying: it ? { title: it.title, artist: it.artist, cover: it.cover } : null,
+  };
+}
+const publicRooms = () => [...rooms.values()].filter((r) => r.isPublic && r.members.size > 0).map(roomSummary).sort((a, b) => b.members - a.members).slice(0, 50);
+
+function publicState(r) {
+  return {
+    code: r.code, name: r.name, isPublic: r.isPublic, locked: !!r.password, hostId: r.hostId,
+    settings: r.settings, allowAll: r.settings.control === 'all',
+    members: [...r.members.values()].map((m) => ({ id: m.id, name: m.name, status: m.status, statusMsg: m.statusMsg, follow: m.follow, rtt: m.rtt ?? null, joinedAt: m.joinedAt })),
+    queue: r.queue, current: r.current, ended: r.ended, playing: r.playing, startedAt: r.startedAt, pausedPos: r.pausedPos,
+    skipVotes: r.skipVotes.size, skipNeeded: Math.max(1, Math.ceil(r.members.size / 2)),
+    history: r.history.slice(-40), searchAvailable: tidalApi.enabled, version: VERSION,
+  };
+}
+
+function send(ws, msg) { if (ws.readyState === 1) ws.send(JSON.stringify(msg)); }
+function broadcast(r, msg) { for (const m of r.members.values()) send(m.ws, msg); }
+// Les changements d'état sont regroupés (un envoi par tranche de 50 ms au plus).
+function pushState(r) {
+  if (r.pushTimer) return;
+  r.pushTimer = setTimeout(() => { r.pushTimer = null; broadcast(r, { type: 'state', room: publicState(r), serverNow: now() }); }, 30);
+}
+function sysChat(r, text, kind = 'info') { addChat(r, { system: true, kind, text }); }
+function addChat(r, entry) {
+  const e = { ...entry, t: now() };
+  r.chat.push(e); if (r.chat.length > 200) r.chat.shift();
+  broadcast(r, { type: 'chat', entry: e });
+}
+
+function startItem(r, index, pos = 0, playing = true) {
+  const prev = r.queue[r.current];
+  if (prev && !r.ended && index !== r.current) { r.history.push({ ...prev, t: now() }); if (r.history.length > 100) r.history.shift(); }
+  r.current = index; r.skipVotes.clear(); r.ended = false;
+  r.playing = playing && index >= 0;
+  r.startedAt = now() - pos; r.pausedPos = pos;
+}
+
+function next(r) {
+  if (r.current + 1 < r.queue.length) startItem(r, r.current + 1);
+  else { const prev = r.queue[r.current]; if (prev && !r.ended) r.history.push({ ...prev, t: now() }); r.playing = false; r.pausedPos = 0; r.ended = true; }
+}
+
+// File « chacun son tour » : les morceaux à venir alternent entre les personnes qui les ont ajoutés.
+// Les morceaux « juste après » (épinglés) restent en tête.
+function reorderFair(r) {
+  if (r.settings.queueMode !== 'fair') return;
+  const start = r.ended ? r.current + 1 : r.current + 1;
+  const head = r.queue.slice(0, Math.max(0, start));
+  const upcoming = r.queue.slice(Math.max(0, start));
+  const pinned = [];
+  while (upcoming.length && upcoming[0].pinned) pinned.push(upcoming.shift());
+  const byUser = new Map();
+  for (const it of upcoming) { const k = it.addedById || it.addedBy; if (!byUser.has(k)) byUser.set(k, []); byUser.get(k).push(it); }
+  // Celui qui a ajouté le morceau en cours passe en dernier au prochain tour
+  const curBy = (r.queue[r.current]?.addedById) || null;
+  const order = [...byUser.keys()];
+  if (curBy && order.includes(curBy) && order.length > 1) { order.splice(order.indexOf(curBy), 1); order.push(curBy); }
+  const fair = [];
+  for (let round = 0; fair.length < upcoming.length; round++) for (const k of order) { const it = byUser.get(k)[round]; if (it) fair.push(it); }
+  r.queue = head.concat(pinned, fair);
+}
+
+function makeItem(t, member, pinned = false) {
+  return {
+    uid: randomUUID().slice(0, 8), id: String(t.id),
+    title: clean(t.title, 200) || null, artist: clean(t.artist, 200) || null,
+    cover: typeof t.cover === 'string' && /^https:\/\//.test(t.cover) ? t.cover : null,
+    duration: Number(t.duration) > 0 ? Number(t.duration) : 0, addedBy: member.name, addedById: member.id, pinned,
+  };
+}
+
+async function resolveTracks(ref, explicit, given) {
+  if (Array.isArray(given)) return given.filter((t) => t && /^\d+$/.test(String(t.id))).slice(0, 500);
+  if (explicit?.id && /^\d+$/.test(String(explicit.id))) return [explicit];
+  if (!ref) return [];
+  if (ref.type === 'track') {
+    const meta = tidalApi.enabled ? await tidalApi.track(ref.id).catch(() => null) : null;
+    return [meta || { id: ref.id }];
+  }
+  if (!tidalApi.enabled) throw new Error("Les liens d'album/playlist demandent une clé API Tidal sur le serveur. Colle un lien de morceau.");
+  const list = await tidalApi.collection(ref.type, ref.id);
+  if (!list.length) throw new Error('Aucun morceau trouvé dans ce lien.');
+  return list;
+}
+
+function enter(ws, member, roomRef, room, name) {
+  if (room.members.size >= 50) return send(ws, { type: 'error', fatal: true, code: 'full', msg: 'Salle pleine.' });
+  member.name = name; member.ws = ws; member.status = 'connecting'; member.joinedAt = now();
+  room.members.set(member.id, member); room.emptySince = 0;
+  if (!room.hostId || !room.members.has(room.hostId)) room.hostId = member.id;
+  roomRef.room = room;
+  send(ws, { type: 'welcome', you: member.id, code: room.code, chat: room.chat.slice(-60), reactions: REACTIONS, version: VERSION });
+  sysChat(room, `${name} a rejoint la salle`, 'join');
+  pushState(room);
+}
+
+async function handle(ws, member, roomRef, msg) {
+  const r = roomRef.room;
+  if (msg.type === 'ping') { if (Number(msg.rtt) >= 0) member.rtt = Math.min(9999, Math.round(Number(msg.rtt))); return send(ws, { type: 'pong', t: msg.t, s: now() }); }
+  if (msg.type === 'listRooms') return send(ws, { type: 'rooms', rooms: publicRooms() });
+
+  if (!r) {
+    const name = clean(msg.name, 24) || 'Anonyme';
+    if (msg.type === 'create') {
+      const code = newCode();
+      const room = newRoom({ code, name: clean(msg.roomName, 40) || `Salle de ${name}`, isPublic: msg.isPublic !== false, password: clean(msg.password, 64) });
+      rooms.set(code, room);
+      return enter(ws, member, roomRef, room, name);
+    }
+    if (msg.type === 'join') {
+      const room = rooms.get(normCode(msg.code));
+      if (!room) return send(ws, { type: 'error', fatal: true, code: 'notFound', msg: 'Aucune salle avec ce code. Vérifie le code, ou crée une salle.' });
+      if (room.password && room.password !== clean(msg.password, 64)) return send(ws, { type: 'error', fatal: true, code: msg.password ? 'badPassword' : 'needPassword', msg: msg.password ? 'Mot de passe incorrect.' : 'Cette salle demande un mot de passe.' });
+      return enter(ws, member, roomRef, room, name);
+    }
+    if (msg.type === 'hello') { // ancien client (.exe) : salle par nom, créée si besoin
+      const code = normCode(msg.room);
+      if (!code) return send(ws, { type: 'error', fatal: true, msg: 'Nom de salle invalide.' });
+      let room = rooms.get(code);
+      if (!room) { room = newRoom({ code, name: code, isPublic: false, password: clean(msg.password, 64) }); rooms.set(code, room); }
+      else if (room.password && room.password !== clean(msg.password, 64)) return send(ws, { type: 'error', fatal: true, msg: 'Mot de passe incorrect.' });
+      return enter(ws, member, roomRef, room, name);
+    }
+    return;
+  }
+
+  const ctrl = canControl(r, member);
+  const deny = (what = 'contrôler la lecture') => send(ws, { type: 'error', msg: `Seul l'hôte peut ${what} dans cette salle.` });
+
+  switch (msg.type) {
+    case 'status':
+      member.status = clean(msg.status, 16); member.statusMsg = clean(msg.msg, 160); member.follow = !!msg.follow;
+      return pushState(r);
+
+    case 'trackInfo': {
+      for (const it of r.queue) if (it.id === String(msg.id)) {
+        if (!it.title && msg.title) it.title = clean(msg.title, 200);
+        if (!it.artist && msg.artist) it.artist = clean(msg.artist, 200);
+        if (!it.cover && typeof msg.cover === 'string' && /^https:\/\//.test(msg.cover)) it.cover = msg.cover;
+        if (Number(msg.duration) > 0 && Math.abs(it.duration - msg.duration) > 1500) it.duration = Number(msg.duration);
+      }
+      return pushState(r);
+    }
+
+    case 'search': {
+      if (!tidalApi.enabled) return send(ws, { type: 'searchResults', q: msg.q, error: 'Recherche indisponible : pas de clé API Tidal sur le serveur.' });
+      try { send(ws, { type: 'searchResults', q: msg.q, results: await tidalApi.search(clean(msg.q, 120)) }); }
+      catch (e) { send(ws, { type: 'searchResults', q: msg.q, error: 'Recherche impossible : ' + e.message }); }
+      return;
+    }
+
+    case 'add': case 'addNext': case 'playNow': {
+      if (msg.type === 'playNow' && !ctrl) return deny();
+      if (!canAdd(r, member)) return deny('ajouter des morceaux');
+      let type = msg.type;
+      if (type === 'addNext' && r.settings.queueMode === 'fair' && !ctrl) type = 'add';
+      let tracks;
+      try { tracks = await resolveTracks(parseTrackRef(msg.url), msg.track, msg.tracks); }
+      catch (e) { return send(ws, { type: 'error', msg: e.message }); }
+      if (!tracks.length) return send(ws, { type: 'error', msg: 'Lien Tidal non reconnu. Exemple : https://tidal.com/browse/track/12345678' });
+      const items = tracks.slice(0, 500).map((t) => makeItem(t, member, type !== 'add'));
+      if (r.queue.length + items.length > 2000) return send(ws, { type: 'error', msg: 'La file est pleine.' });
+      if (type === 'add') {
+        const wasIdle = r.current === -1 || r.ended;
+        r.queue.push(...items);
+        if (wasIdle) startItem(r, r.queue.length - items.length);
+        reorderFair(r);
+      } else {
+        const at = r.ended ? r.queue.length : r.current + 1;
+        r.queue.splice(at, 0, ...items);
+        if (type === 'playNow') startItem(r, at, Number(msg.pos) > 0 ? Number(msg.pos) : 0, msg.playing !== false);
+        else if (r.current === -1 || r.ended) startItem(r, at);
+      }
+      sysChat(r, `${member.name} a ajouté ${items.length > 1 ? items.length + ' morceaux' : (items[0].title || 'un morceau')}`, 'add');
+      return pushState(r);
+    }
+
+    case 'remove': {
+      const i = r.queue.findIndex((x) => x.uid === msg.uid); if (i < 0) return;
+      // On peut toujours retirer ses propres morceaux à venir
+      if (!ctrl && !(r.queue[i].addedById === member.id && i > r.current)) return deny('retirer ce morceau');
+      r.queue.splice(i, 1);
+      if (i < r.current) r.current--;
+      else if (i === r.current && !r.ended) { if (r.current < r.queue.length) startItem(r, r.current, 0, r.playing); else { r.current = r.queue.length - 1; r.playing = false; r.pausedPos = 0; r.ended = r.current >= 0; } }
+      return pushState(r);
+    }
+
+    case 'move': {
+      if (!ctrl) return deny('réorganiser la file');
+      const i = r.queue.findIndex((x) => x.uid === msg.uid); if (i < 0) return;
+      const to = Math.max(0, Math.min(r.queue.length - 1, Number(msg.to) | 0));
+      const cur = r.queue[r.current];
+      const [it] = r.queue.splice(i, 1); r.queue.splice(to, 0, it);
+      it.pinned = r.settings.queueMode === 'fair';
+      r.current = cur ? r.queue.indexOf(cur) : -1;
+      return pushState(r);
+    }
+
+    case 'clear': {
+      if (!ctrl) return deny('vider la file');
+      const cur = currentItem(r); r.queue = r.queue.slice(0, r.current + (cur ? 1 : 0)); if (r.ended) r.queue = r.queue.slice(0, r.current + 1);
+      return pushState(r);
+    }
+
+    case 'shuffle': {
+      if (!ctrl) return deny('mélanger la file');
+      const head = r.queue.slice(0, r.current + 1), tail = r.queue.slice(r.current + 1);
+      for (let i = tail.length - 1; i > 0; i--) { const j = randomInt(i + 1); [tail[i], tail[j]] = [tail[j], tail[i]]; }
+      r.queue = head.concat(tail);
+      return pushState(r);
+    }
+
+    case 'playIndex': {
+      if (!ctrl) return deny();
+      const i = r.queue.findIndex((x) => x.uid === msg.uid); if (i < 0) return;
+      startItem(r, i); return pushState(r);
+    }
+
+    case 'play':
+      if (!ctrl) return deny();
+      if ((r.current < 0 || r.ended) && r.queue.length) startItem(r, r.current < 0 ? 0 : Math.min(r.current + (r.ended ? 1 : 0), r.queue.length - 1));
+      else if (!r.playing && r.current >= 0) { r.playing = true; r.startedAt = now() - r.pausedPos; }
+      return pushState(r);
+
+    case 'pause':
+      if (!ctrl) return deny();
+      if (r.playing) { r.pausedPos = position(r); r.playing = false; }
+      return pushState(r);
+
+    case 'seek': {
+      if (!ctrl) return deny();
+      const it = currentItem(r); if (!it) return;
+      const pos = Math.max(0, Math.min(Number(msg.pos) || 0, it.duration || Infinity));
+      r.pausedPos = pos; r.startedAt = now() - pos;
+      return pushState(r);
+    }
+
+    case 'next':
+      if (!ctrl) return deny();
+      next(r); return pushState(r);
+
+    case 'prev':
+      if (!ctrl) return deny();
+      if (position(r) > 4000 || r.current <= 0) startItem(r, Math.max(r.current, 0), 0, true);
+      else startItem(r, r.current - 1);
+      return pushState(r);
+
+    case 'voteSkip': {
+      if (!currentItem(r)) return;
+      r.skipVotes.add(member.id);
+      const needed = Math.max(1, Math.ceil(r.members.size / 2));
+      if (r.skipVotes.size >= needed) { sysChat(r, 'Vote validé : morceau passé', 'skip'); next(r); }
+      return pushState(r);
+    }
+
+    case 'react': {
+      if (!REACTIONS.includes(msg.emoji)) return;
+      if (now() - (member.lastReact || 0) < 250) return; member.lastReact = now();
+      return broadcast(r, { type: 'reaction', emoji: msg.emoji, from: member.name, fromId: member.id, t: now() });
+    }
+
+    case 'chat': {
+      const text = clean(msg.text, 500); if (!text) return;
+      if (now() - (member.lastChat || 0) < 400) return; member.lastChat = now();
+      return addChat(r, { from: member.name, fromId: member.id, text });
+    }
+
+    case 'settings': {
+      if (!isHost(r, member)) return deny('changer les réglages');
+      const changes = [];
+      if (typeof msg.name === 'string' && clean(msg.name, 40) && clean(msg.name, 40) !== r.name) { r.name = clean(msg.name, 40); changes.push(`nom : ${r.name}`); }
+      if (typeof msg.isPublic === 'boolean' && msg.isPublic !== r.isPublic) { r.isPublic = msg.isPublic; changes.push(r.isPublic ? 'salle publique' : 'salle privée'); }
+      if (typeof msg.password === 'string' && clean(msg.password, 64) !== r.password) { r.password = clean(msg.password, 64); changes.push(r.password ? 'mot de passe changé' : 'mot de passe retiré'); }
+      if (msg.control === 'all' || msg.control === 'host') if (msg.control !== r.settings.control) { r.settings.control = msg.control; changes.push(msg.control === 'all' ? 'tout le monde contrôle la lecture' : "seul l'hôte contrôle la lecture"); }
+      if (msg.add === 'all' || msg.add === 'host') if (msg.add !== r.settings.add) { r.settings.add = msg.add; changes.push(msg.add === 'all' ? 'tout le monde peut ajouter' : "seul l'hôte peut ajouter"); }
+      if (msg.queueMode === 'normal' || msg.queueMode === 'fair') if (msg.queueMode !== r.settings.queueMode) {
+        r.settings.queueMode = msg.queueMode;
+        for (const it of r.queue) it.pinned = false;
+        reorderFair(r);
+        changes.push(msg.queueMode === 'fair' ? 'file « chacun son tour »' : 'file normale');
+      }
+      if (changes.length) sysChat(r, `Réglages : ${changes.join(', ')}`, 'settings');
+      return pushState(r);
+    }
+
+    case 'setAllowAll': // ancien client
+      if (!isHost(r, member)) return;
+      r.settings.control = msg.value ? 'all' : 'host';
+      sysChat(r, msg.value ? 'Tout le monde contrôle la lecture' : "Seul l'hôte contrôle la lecture", 'settings');
+      return pushState(r);
+
+    case 'giveHost': {
+      if (!isHost(r, member) || !r.members.has(msg.id)) return;
+      r.hostId = msg.id; sysChat(r, `${r.members.get(msg.id).name} est maintenant l'hôte`, 'host');
+      return pushState(r);
+    }
+
+    case 'kick': {
+      if (!isHost(r, member) || msg.id === member.id) return;
+      const k = r.members.get(msg.id); if (!k) return;
+      send(k.ws, { type: 'error', fatal: true, code: 'kicked', msg: "Tu as été retiré de la salle par l'hôte." });
+      k.ws.close(); return;
+    }
+
+    case 'leave':
+      leave(member, roomRef); roomRef.room = null; return;
+  }
+}
+
+function leave(member, roomRef) {
+  const r = roomRef.room; if (!r) return;
+  if (r.members.get(member.id) !== member) return;
+  r.members.delete(member.id);
+  if (r.hostId === member.id) {
+    r.hostId = r.members.keys().next().value || null;
+    if (r.hostId) sysChat(r, `${r.members.get(r.hostId).name} est maintenant l'hôte`, 'host');
+  }
+  if (!r.members.size) r.emptySince = now();
+  sysChat(r, `${member.name} est parti`, 'leave');
+  pushState(r);
+}
+
+// Avance automatique en fin de morceau + nettoyage des salles vides.
+setInterval(() => {
+  for (const [code, r] of rooms) {
+    if (!r.members.size && r.emptySince && now() - r.emptySince > 30 * 60 * 1000) { rooms.delete(code); continue; }
+    const it = currentItem(r);
+    if (r.playing && it?.duration > 0 && position(r) >= it.duration + 1200) { next(r); pushState(r); }
+  }
+}, 500);
+
+// Le serveur distribue aussi le plugin TidaLuna : https://ton-serveur/luna/store.json
+const LUNA_FILES = globalThis.__TS_LUNA || loadLunaFiles();
+function loadLunaFiles() {
+  const out = {};
+  try {
+    const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'luna', 'dist');
+    for (const f of ['store.json', 'TidalSync.json', 'TidalSync.mjs']) { try { out[f] = fs.readFileSync(path.join(dir, f), 'utf8'); } catch {} }
+  } catch {}
+  return out;
+}
+const CORS = { 'access-control-allow-origin': '*', 'cache-control': 'no-cache' };
+const server = http.createServer((req, res) => {
+  const p = new URL(req.url, 'http://x').pathname.replace(/\/+$/, '');
+  if (p.startsWith('/luna')) {
+    const f = p.slice(6) || 'store.json';
+    const body = LUNA_FILES[f];
+    if (!body) { res.writeHead(404, CORS); return res.end('Introuvable'); }
+    res.writeHead(200, { ...CORS, 'content-type': f.endsWith('.mjs') ? 'text/javascript; charset=utf-8' : 'application/json; charset=utf-8' });
+    return res.end(body);
+  }
+  if (p === '/rooms') {
+    res.writeHead(200, { ...CORS, 'content-type': 'application/json; charset=utf-8' });
+    return res.end(JSON.stringify({ rooms: publicRooms(), version: VERSION }));
+  }
+  res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+  res.end(`TidalSync serveur OK — ${rooms.size} salle(s)\nPlugin TidaLuna : ajoute l'adresse de ce serveur suivie de /luna/store.json dans Luna Settings → Plugin Store.\n`);
+});
+const wss = new WebSocketServer({ server, maxPayload: 64 * 1024 });
+wss.on('error', () => {});
+wss.on('connection', (ws) => {
+  const member = { id: randomUUID().slice(0, 8), name: '?', status: 'connecting', ws };
+  const roomRef = { room: null };
+  let alive = true;
+  ws.on('pong', () => (alive = true));
+  const hb = setInterval(() => { if (!alive) return ws.terminate(); alive = false; ws.ping(); }, 20000);
+  ws.on('message', async (data) => {
+    let msg; try { msg = JSON.parse(data); } catch { return; }
+    if (!msg || typeof msg.type !== 'string') return;
+    try { await handle(ws, member, roomRef, msg); } catch (e) { console.error(e); }
+  });
+  ws.on('close', () => { clearInterval(hb); leave(member, roomRef); });
+});
+server.on('error', (e) => guard.fatal(e.code === 'EADDRINUSE' ? `Le port ${PORT} est déjà utilisé : le serveur est sans doute déjà lancé.` : (e.stack || String(e))));
+server.listen(PORT, () => {
+  console.log(`TidalSync serveur en écoute sur le port ${PORT}`);
+  console.log('Laisse cette fenêtre ouverte. Adresse pour toi : localhost:' + PORT);
+  console.log(tidalApi.enabled ? 'API Tidal : activée (recherche + infos des morceaux)' : 'API Tidal : désactivée (facultatif, voir LISEZMOI)');
+});

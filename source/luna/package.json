@@ -1,0 +1,19 @@
+{
+	"name": "TidalSync",
+	"description": "Écoute Tidal synchronisée entre amis",
+	"type": "module",
+	"scripts": {
+		"build": "rimraf ./dist && tsx esbuild.config.ts"
+	},
+	"devDependencies": {
+		"@inrixia/helpers": "^3.21.2",
+		"@types/node": "^25.0.10",
+		"@types/react": "^19.2.9",
+		"@types/react-dom": "^19.2.3",
+		"luna": "github:Inrixia/TidaLuna",
+		"oby": "^15.1.2",
+		"rimraf": "^6.1.2",
+		"tsx": "^4.21.0",
+		"typescript": "^5.9.3"
+	}
+}

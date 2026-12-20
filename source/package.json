@@ -1,0 +1,21 @@
+{
+  "name": "tidalsync",
+  "version": "1.0.0",
+  "description": "Écoute Tidal synchronisée entre amis",
+  "scripts": {
+    "server": "node server.js",
+    "client": "node client.js",
+    "start": "node server.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "ws": "^8.23.4"
+  },
+  "type": "module",
+  "devDependencies": {
+    "@yao-pkg/pkg": "^6.26.3",
+    "esbuild": "^0.28.2"
+  }
+}

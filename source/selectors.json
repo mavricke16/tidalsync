@@ -1,0 +1,13 @@
+{
+  "_info": "Sélecteurs de secours si le pilotage interne de Tidal ne marche pas. Modifiables si une mise à jour de Tidal casse quelque chose.",
+  "playButton": ["[data-test='play']", "button[aria-label='Play']", "button[aria-label='Lecture']"],
+  "pauseButton": ["[data-test='pause']", "button[aria-label='Pause']"],
+  "currentTime": ["[data-test='current-time']", "time[data-test='current-time']"],
+  "duration": ["[data-test='duration']", "time[data-test='duration']"],
+  "progressBar": ["[data-test='progress-bar']", "[data-test='interaction-layer']", "div[role='slider'][aria-label*='rogress']"],
+  "footer": ["[data-test='footer-player']", "#footerPlayer", "footer"],
+  "footerTitle": ["[data-test='footer-track-title'] a", "[data-test='footer-track-title']"],
+  "footerArtist": ["[data-test='grid-item-detail-text-title-artist']", "[data-test='footer-artist'] a", "a[href*='/artist/']"],
+  "footerCover": ["[data-test='current-media-imagery'] img", "figure img", "img"],
+  "heroPlay": ["[data-test='header-play']", "[data-test='play-all']", "button[data-test='play-button']"]
+}

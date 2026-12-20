@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TidalSync</title>
+<style>
+  :root { --bg:#0b0b0d; --panel:#151519; --panel2:#1d1d23; --line:#2a2a33; --text:#f2f2f5; --muted:#9a9aa8; --accent:#33ffee; --accent2:#00c2b2; --warn:#ffb347; --bad:#ff5c6c; --ok:#4ade80; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 "Segoe UI", system-ui, sans-serif; }
+  button { font:inherit; color:var(--text); background:var(--panel2); border:1px solid var(--line); border-radius:8px; padding:7px 12px; cursor:pointer; }
+  button:hover:not(:disabled) { border-color:var(--accent2); }
+  button:disabled { opacity:.4; cursor:not-allowed; }
+  button.primary { background:var(--accent); color:#000; border-color:var(--accent); font-weight:600; }
+  button.icon { padding:5px 8px; background:transparent; border-color:transparent; color:var(--muted); }
+  button.icon:hover { color:var(--text); background:var(--panel2); }
+  input { font:inherit; color:var(--text); background:var(--panel2); border:1px solid var(--line); border-radius:8px; padding:8px 10px; width:100%; outline:none; }
+  input:focus { border-color:var(--accent2); }
+  h2 { font-size:12px; text-transform:uppercase; letter-spacing:.08em; color:var(--muted); margin:0 0 10px; font-weight:600; }
+  .muted { color:var(--muted); } .small { font-size:12px; }
+  header { display:flex; align-items:center; gap:14px; padding:12px 20px; border-bottom:1px solid var(--line); }
+  header .logo { font-weight:700; font-size:18px; letter-spacing:.02em; } header .logo span { color:var(--accent); }
+  header .grow { flex:1; }
+  .pill { display:inline-flex; align-items:center; gap:6px; padding:3px 10px; border-radius:99px; background:var(--panel2); font-size:12px; }
+  .dot { width:8px; height:8px; border-radius:50%; background:var(--muted); display:inline-block; flex:none; }
+  .dot.synced,.dot.online { background:var(--ok); } .dot.syncing,.dot.connecting,.dot.reconnecting { background:var(--warn); } .dot.noTidal,.dot.error { background:var(--bad); }
+  #join { max-width:420px; margin:8vh auto; background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:28px; }
+  #join h1 { margin:0 0 4px; font-size:24px; } #join label { display:block; margin:14px 0 6px; color:var(--muted); font-size:12px; }
+  #app { display:none; grid-template-columns: 340px 1fr 320px; gap:16px; padding:16px 20px; height:calc(100vh - 57px); }
+  .col { display:flex; flex-direction:column; gap:16px; min-height:0; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:16px; }
+  .card.fill { flex:1; display:flex; flex-direction:column; min-height:0; }
+  .scroll { overflow:auto; flex:1; min-height:0; }
+  #cover { width:100%; aspect-ratio:1; border-radius:10px; background:var(--panel2) center/cover; display:flex; align-items:center; justify-content:center; font-size:48px; color:var(--line); }
+  #npTitle { font-size:18px; font-weight:600; margin-top:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #npArtist { color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #bar { height:6px; background:var(--panel2); border-radius:3px; margin:14px 0 4px; cursor:pointer; position:relative; }
+  #bar.locked { cursor:default; } #barFill { height:100%; background:var(--accent); border-radius:3px; width:0; }
+  .times { display:flex; justify-content:space-between; font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums; }
+  .controls { display:flex; justify-content:center; align-items:center; gap:10px; margin-top:10px; }
+  .controls button.big { width:48px; height:48px; border-radius:50%; font-size:18px; background:var(--text); color:#000; border:none; }
+  .row { display:flex; gap:8px; align-items:center; }
+  .track { display:flex; align-items:center; gap:10px; padding:7px 8px; border-radius:8px; }
+  .track:hover { background:var(--panel2); } .track.current { background:rgba(51,255,238,.08); } .track.current .t1 { color:var(--accent); }
+  .track.played { opacity:.45; } .track.dragover { outline:1px dashed var(--accent2); }
+  .track .th { width:40px; height:40px; border-radius:5px; background:var(--panel2) center/cover; flex:none; }
+  .track .meta { flex:1; min-width:0; } .t1,.t2 { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; } .t2 { color:var(--muted); font-size:12px; }
+  .track .acts { display:flex; opacity:0; } .track:hover .acts { opacity:1; }
+  .member { display:flex; align-items:center; gap:8px; padding:5px 2px; } .member .nm { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #chatLog { display:flex; flex-direction:column; gap:6px; } .msg b { color:var(--accent); font-weight:600; } .msg.sys { color:var(--muted); font-style:italic; font-size:12px; }
+  .switch { display:flex; align-items:center; gap:10px; cursor:pointer; user-select:none; margin:8px 0; }
+  .switch input { width:auto; accent-color:var(--accent); transform:scale(1.2); }
+  #results { margin-top:8px; max-height:260px; overflow:auto; }
+  #toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:var(--bad); color:#fff; padding:10px 18px; border-radius:10px; display:none; max-width:80vw; z-index:9; }
+  pre { white-space:pre-wrap; word-break:break-all; background:var(--panel2); padding:8px; border-radius:8px; max-height:180px; overflow:auto; font-size:11px; }
+  details summary { cursor:pointer; color:var(--muted); margin:6px 0; }
+  @media (max-width:1100px){ #app { grid-template-columns:1fr; height:auto; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">Tidal<span>Sync</span></div>
+  <span class="pill" id="connPill"><span class="dot" id="connDot"></span><span id="connText">Hors ligne</span></span>
+  <span class="pill" id="tidalPill"><span class="dot" id="tidalDot"></span><span id="tidalText">Tidal…</span></span>
+  <div class="grow"></div>
+  <span id="roomLabel" class="muted"></span>
+  <button id="leaveBtn" style="display:none">Quitter la salle</button>
+</header>
+
+<section id="join">
+  <h1>Écouter ensemble</h1>
+  <div class="muted">Chacun garde son appli Tidal, TidalSync la garde synchro avec les autres.</div>
+  <label>Adresse du serveur</label><input id="jServer" placeholder="ex : mon-serveur.onrender.com">
+  <label>Ton pseudo</label><input id="jName" maxlength="24">
+  <label>Nom de la salle</label><input id="jRoom" maxlength="32" placeholder="ex : SOIREE">
+  <label>Mot de passe (facultatif)</label><input id="jPass" type="password" maxlength="64">
+  <div style="margin-top:20px"><button class="primary" id="joinBtn" style="width:100%">Rejoindre / créer la salle</button></div>
+  <div id="joinErr" style="color:var(--bad);margin-top:10px"></div>
+</section>
+
+<main id="app">
+  <div class="col">
+    <div class="card">
+      <div id="cover">♪</div>
+      <div id="npTitle">Rien en cours</div>
+      <div id="npArtist">Ajoute un morceau pour commencer</div>
+      <div id="bar"><div id="barFill"></div></div>
+      <div class="times"><span id="tCur">0:00</span><span id="tDur">0:00</span></div>
+      <div class="controls">
+        <button class="icon" id="prevBtn" title="Précédent">⏮</button>
+        <button class="big" id="playBtn" title="Lecture / pause">▶</button>
+        <button class="icon" id="nextBtn" title="Suivant">⏭</button>
+      </div>
+      <div class="controls"><button id="skipBtn" class="small">Voter pour passer</button></div>
+    </div>
+    <div class="card">
+      <h2>Mon appli Tidal</h2>
+      <div class="row small"><span class="dot" id="myDot"></span><span id="myStatus" class="muted">…</span></div>
+      <div id="myVia" class="small muted"></div>
+      <label class="switch" title="Ce que tu écoutes dans ton appli Tidal est envoyé à toute la salle"><input type="checkbox" id="followChk"> Mode DJ : mon Tidal pilote la salle</label>
+      <div class="row" style="flex-wrap:wrap">
+        <button id="diagBtn" class="small">Diagnostic</button>
+        <button id="relaunchBtn" class="small">Relancer Tidal</button>
+      </div>
+      <pre id="diagOut" style="display:none"></pre>
+    </div>
+  </div>
+
+  <div class="col">
+    <div class="card">
+      <h2>Ajouter</h2>
+      <div class="row">
+        <input id="addInput" placeholder="Lien Tidal (morceau, album, playlist) ou recherche…">
+        <button class="primary" id="addBtn">Ajouter</button>
+      </div>
+      <div class="row" style="margin-top:8px;flex-wrap:wrap">
+        <button id="addCurBtn" class="small">+ Ce que j'écoute dans Tidal</button>
+        <button id="addCurNextBtn" class="small">⤴ L'écouter juste après</button>
+      </div>
+      <div id="results"></div>
+    </div>
+    <div class="card fill">
+      <div class="row" style="margin-bottom:8px"><h2 style="margin:0;flex:1">File d'attente <span id="qCount"></span></h2>
+        <button class="small" id="shuffleBtn">Mélanger</button><button class="small" id="clearBtn">Vider</button></div>
+      <div class="scroll" id="queue"></div>
+      <details><summary>Historique</summary><div id="history"></div></details>
+    </div>
+  </div>
+
+  <div class="col">
+    <div class="card">
+      <h2>Dans la salle</h2>
+      <div id="members"></div>
+      <div id="hostBox" style="display:none;margin-top:8px;border-top:1px solid var(--line);padding-top:8px">
+        <label class="switch"><input type="checkbox" id="allowAllChk"> Tout le monde contrôle la lecture</label>
+      </div>
+    </div>
+    <div class="card fill">
+      <h2>Chat</h2>
+      <div class="scroll" id="chatScroll"><div id="chatLog"></div></div>
+      <div class="row" style="margin-top:10px"><input id="chatInput" maxlength="500" placeholder="Message…"><button id="chatBtn">Envoyer</button></div>
+    </div>
+  </div>
+</main>
+<div id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+const fmt = (ms) => { ms = Math.max(0, ms || 0) / 1000; return Math.floor(ms / 60) + ':' + String(Math.floor(ms % 60)).padStart(2, '0'); };
+let ws, room = null, you = null, offset = 0, local = null;
+const STATUS = { synced:'Synchro', syncing:'Synchronisation…', noTidal:'Tidal non détecté', connecting:'Connexion…', idle:'En attente', error:'Erreur' };
+
+function toast(msg) { const t = $('toast'); t.textContent = msg; t.style.display = 'block'; clearTimeout(toast.h); toast.h = setTimeout(() => (t.style.display = 'none'), 4500); }
+function send(m) { if (ws?.readyState === 1) ws.send(JSON.stringify(m)); }
+const canControl = () => room && (room.hostId === you || room.allowAll);
+const isHost = () => room && room.hostId === you;
+const serverNow = () => Date.now() + offset;
+const curItem = () => (room && !room.ended ? room.queue[room.current] : null);
+const pos = () => !room ? 0 : room.playing ? serverNow() - room.startedAt : room.pausedPos;
+
+function connect() {
+  ws = new WebSocket(`ws://${location.host}/ws`);
+  ws.onmessage = (e) => handle(JSON.parse(e.data));
+  ws.onclose = () => { $('connText').textContent = 'Programme TidalSync arrêté'; $('connDot').className = 'dot error'; setTimeout(connect, 2000); };
+}
+function showApp(on) { $('join').style.display = on ? 'none' : 'block'; $('app').style.display = on ? 'grid' : 'none'; $('leaveBtn').style.display = on ? '' : 'none'; }
+
+function handle(m) {
+  switch (m.type) {
+    case 'config':
+      $('jServer').value = m.config.serverUrl || ''; $('jName').value = m.config.name || ''; $('jRoom').value = m.config.room || ''; $('jPass').value = m.config.password || '';
+      showApp(m.joined); break;
+    case 'conn': {
+      const labels = { online:'Connecté', connecting:'Connexion…', reconnecting: m.msg || 'Reconnexion…', error:'Erreur', off:'Hors ligne' };
+      $('connText').textContent = labels[m.status] || m.status; $('connDot').className = 'dot ' + m.status;
+      if (m.status === 'error') { $('joinErr').textContent = m.msg || ''; showApp(false); }
+      if (m.status === 'online') { $('joinErr').textContent = ''; showApp(true); }
+      break;
+    }
+    case 'welcome': you = m.you; $('chatLog').innerHTML = ''; m.chat.forEach(addChat); break;
+    case 'state': room = m.room; you = m.you || you; offset = m.serverNow - Date.now(); render(); break;
+    case 'chat': addChat(m.entry); break;
+    case 'left': room = null; showApp(false); break;
+    case 'error': toast(m.msg); break;
+    case 'searchResults': renderResults(m); break;
+    case 'local': renderLocal(m); break;
+    case 'diag': $('diagOut').style.display = 'block'; $('diagOut').textContent = JSON.stringify(m.data, null, 2); break;
+  }
+}
+
+function render() {
+  if (!room) return;
+  $('roomLabel').textContent = 'Salle ' + room.code;
+  const it = curItem();
+  $('npTitle').textContent = it ? (it.title || 'Morceau ' + it.id) : (room.ended ? 'File terminée' : 'Rien en cours');
+  $('npArtist').textContent = it ? (it.artist || '') + (it.addedBy ? ' · ajouté par ' + it.addedBy : '') : 'Ajoute un morceau pour commencer';
+  $('cover').style.backgroundImage = it?.cover ? `url("${it.cover}")` : ''; $('cover').textContent = it?.cover ? '' : '♪';
+  $('playBtn').textContent = room.playing ? '❚❚' : '▶';
+  const ctrl = canControl();
+  ['playBtn','prevBtn','nextBtn','shuffleBtn','clearBtn'].forEach((b) => ($(b).disabled = !ctrl));
+  $('bar').classList.toggle('locked', !ctrl);
+  $('skipBtn').textContent = `Voter pour passer (${room.skipVotes}/${room.skipNeeded})`; $('skipBtn').disabled = !it;
+  $('followChk').disabled = !ctrl;
+  $('hostBox').style.display = isHost() ? 'block' : 'none'; $('allowAllChk').checked = room.allowAll;
+  $('qCount').textContent = room.queue.length ? `(${room.queue.length})` : '';
+
+  $('queue').innerHTML = room.queue.length ? room.queue.map((q, i) => `
+    <div class="track ${i === room.current && !room.ended ? 'current' : ''} ${i < room.current || (room.ended && i <= room.current) ? 'played' : ''}" draggable="${ctrl}" data-uid="${q.uid}" data-i="${i}">
+      <div class="th" style="${q.cover ? `background-image:url('${esc(q.cover)}')` : ''}"></div>
+      <div class="meta"><div class="t1">${esc(q.title || 'Morceau ' + q.id)}</div><div class="t2">${esc(q.artist || '…')} · ${esc(q.addedBy)}</div></div>
+      <span class="small muted">${q.duration ? fmt(q.duration) : ''}</span>
+      ${ctrl ? `<div class="acts"><button class="icon" data-a="playIndex" title="Lire">▶</button><button class="icon" data-a="up" title="Monter">↑</button><button class="icon" data-a="down" title="Descendre">↓</button><button class="icon" data-a="remove" title="Retirer">✕</button></div>` : ''}
+    </div>`).join('') : '<div class="muted small">La file est vide. Colle un lien Tidal ou ajoute ce que tu écoutes.</div>';
+
+  $('history').innerHTML = room.history.slice().reverse().map((h) => `<div class="track played"><div class="th" style="${h.cover ? `background-image:url('${esc(h.cover)}')` : ''}"></div><div class="meta"><div class="t1">${esc(h.title || 'Morceau ' + h.id)}</div><div class="t2">${esc(h.artist || '')}</div></div><button class="icon" data-readd="${esc(h.id)}" title="Remettre dans la file">+</button></div>`).join('') || '<div class="muted small">Vide</div>';
+
+  $('members').innerHTML = room.members.map((mb) => `
+    <div class="member"><span class="dot ${esc(mb.status)}" title="${esc(STATUS[mb.status] || mb.status)} ${esc(mb.statusMsg || '')}"></span>
+      <span class="nm">${esc(mb.name)}${mb.id === you ? ' <span class="muted">(toi)</span>' : ''} ${mb.id === room.hostId ? '👑' : ''} ${mb.follow ? '🎧' : ''}</span>
+      <span class="small muted" title="${esc(mb.statusMsg || '')}">${esc(STATUS[mb.status] || '')}</span>
+      ${isHost() && mb.id !== you ? `<button class="icon" data-host="${mb.id}" title="Donner le rôle d'hôte">👑</button><button class="icon" data-kick="${mb.id}" title="Retirer de la salle">✕</button>` : ''}
+    </div>`).join('');
+}
+
+function renderLocal(m) {
+  local = m.local;
+  const st = m.tidalStatus;
+  $('tidalDot').className = $('myDot').className = 'dot ' + st;
+  $('tidalText').textContent = 'Tidal : ' + (STATUS[st] || st);
+  $('myStatus').textContent = (STATUS[st] || st) + (m.msg ? ' — ' + m.msg : '');
+  $('myVia').textContent = local ? (local.via === 'redux' ? 'Pilotage interne (précis)' : 'Pilotage par l\'interface (précision ~2 s)') + (local.title ? ' · ' + local.title : '') : '';
+  $('addCurBtn').disabled = $('addCurNextBtn').disabled = !local?.trackId;
+}
+
+function renderResults(m) {
+  if (m.error) { $('results').innerHTML = `<div class="small" style="color:var(--warn)">${esc(m.error)}</div>`; return; }
+  $('results').innerHTML = (m.results || []).map((t) => `
+    <div class="track"><div class="th" style="${t.cover ? `background-image:url('${esc(t.cover)}')` : ''}"></div>
+      <div class="meta"><div class="t1">${esc(t.title)}</div><div class="t2">${esc(t.artist || '')}</div></div>
+      <span class="small muted">${t.duration ? fmt(t.duration) : ''}</span>
+      <button class="icon" data-res='${esc(JSON.stringify(t))}' data-mode="add" title="Ajouter à la file">+</button>
+      <button class="icon" data-res='${esc(JSON.stringify(t))}' data-mode="addNext" title="Lire juste après">⤴</button>
+    </div>`).join('') || '<div class="muted small">Aucun résultat</div>';
+}
+
+function addChat(e) {
+  const d = document.createElement('div');
+  d.className = 'msg' + (e.system ? ' sys' : '');
+  d.innerHTML = e.system ? esc(e.text) : `<b>${esc(e.from)}</b> ${esc(e.text)}`;
+  $('chatLog').appendChild(d); $('chatScroll').scrollTop = 1e9;
+}
+
+setInterval(() => {
+  const it = curItem(); const p = pos(), d = it?.duration || (local?.trackId === it?.id ? local?.duration : 0) || 0;
+  $('tCur').textContent = fmt(Math.min(p, d || p)); $('tDur').textContent = fmt(d);
+  $('barFill').style.width = d ? Math.min(100, (p / d) * 100) + '%' : '0';
+}, 250);
+
+// ---- Actions ----
+$('joinBtn').onclick = () => {
+  const v = { serverUrl: $('jServer').value.trim(), name: $('jName').value.trim(), room: $('jRoom').value.trim(), password: $('jPass').value };
+  if (!v.serverUrl || !v.name || !v.room) return ($('joinErr').textContent = 'Remplis le serveur, le pseudo et la salle.');
+  $('joinErr').textContent = ''; send({ type: 'join', ...v });
+};
+$('leaveBtn').onclick = () => send({ type: 'leave' });
+$('playBtn').onclick = () => send({ type: room?.playing ? 'pause' : 'play' });
+$('prevBtn').onclick = () => send({ type: 'prev' });
+$('nextBtn').onclick = () => send({ type: 'next' });
+$('skipBtn').onclick = () => send({ type: 'voteSkip' });
+$('shuffleBtn').onclick = () => send({ type: 'shuffle' });
+$('clearBtn').onclick = () => confirm('Vider la file (sauf le morceau en cours) ?') && send({ type: 'clear' });
+$('bar').onclick = (e) => { const it = curItem(); if (!canControl() || !it?.duration) return; const r = e.currentTarget.getBoundingClientRect(); send({ type: 'seek', pos: ((e.clientX - r.left) / r.width) * it.duration }); };
+$('followChk').onchange = (e) => send({ type: 'setFollow', value: e.target.checked });
+$('allowAllChk').onchange = (e) => send({ type: 'setAllowAll', value: e.target.checked });
+$('diagBtn').onclick = () => send({ type: 'diagnose' });
+$('relaunchBtn').onclick = () => confirm('Fermer et relancer Tidal avec la synchro ?') && send({ type: 'relaunchTidal' });
+$('addCurBtn').onclick = () => send({ type: 'addCurrent' });
+$('addCurNextBtn').onclick = () => send({ type: 'addCurrent', next: true });
+function doAdd() {
+  const v = $('addInput').value.trim(); if (!v) return;
+  if (/tidal\.com|^(track|album|playlist|mix)\/|^\d+$/i.test(v)) { send({ type: 'add', url: v }); $('addInput').value = ''; $('results').innerHTML = ''; }
+  else { $('results').innerHTML = '<div class="muted small">Recherche…</div>'; send({ type: 'search', q: v }); }
+}
+$('addBtn').onclick = doAdd; $('addInput').onkeydown = (e) => e.key === 'Enter' && doAdd();
+const sendChat = () => { const v = $('chatInput').value.trim(); if (v) send({ type: 'chat', text: v }); $('chatInput').value = ''; };
+$('chatBtn').onclick = sendChat; $('chatInput').onkeydown = (e) => e.key === 'Enter' && sendChat();
+
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.res) { send({ type: b.dataset.mode, track: JSON.parse(b.dataset.res) }); b.textContent = '✓'; return; }
+  if (b.dataset.readd) return send({ type: 'add', url: b.dataset.readd });
+  if (b.dataset.host) return confirm("Donner le rôle d'hôte ?") && send({ type: 'giveHost', id: b.dataset.host });
+  if (b.dataset.kick) return confirm('Retirer cette personne de la salle ?') && send({ type: 'kick', id: b.dataset.kick });
+  const row = b.closest('.track[data-uid]'); if (!row || !b.dataset.a) return;
+  const uid = row.dataset.uid, i = +row.dataset.i;
+  if (b.dataset.a === 'up') send({ type: 'move', uid, to: i - 1 });
+  else if (b.dataset.a === 'down') send({ type: 'move', uid, to: i + 1 });
+  else send({ type: b.dataset.a, uid });
+});
+// Glisser-déposer dans la file
+let dragUid = null;
+$('queue').addEventListener('dragstart', (e) => { dragUid = e.target.closest('.track')?.dataset.uid; });
+$('queue').addEventListener('dragover', (e) => { const t = e.target.closest('.track'); if (!t) return; e.preventDefault(); document.querySelectorAll('.dragover').forEach((x) => x.classList.remove('dragover')); t.classList.add('dragover'); });
+$('queue').addEventListener('drop', (e) => { e.preventDefault(); const t = e.target.closest('.track'); document.querySelectorAll('.dragover').forEach((x) => x.classList.remove('dragover')); if (t && dragUid) send({ type: 'move', uid: dragUid, to: +t.dataset.i }); dragUid = null; });
+
+connect();
+</script>
+</body>
+</html>
