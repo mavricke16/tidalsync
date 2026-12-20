@@ -6,7 +6,7 @@ import { postNowPlaying } from "./discord";
 import { domNotify, pageOpen } from "./notify";
 import { colorFor, currentItem, mentionsMe, serverNow, state, toast, update, updateLobby } from "./store";
 import { trackRadio } from "./tidalActions";
-import { getJournal, readLocal } from "./sync";
+import { getJournal, kick, readLocal } from "./sync";
 
 // Connexion au serveur TidalSync (wss://, ou ws://localhost pour tester sur le même PC).
 // La page Tidal est en https : Chromium y interdit ws:// vers une autre machine.
@@ -120,6 +120,7 @@ function onMessage(m: any) {
 			if (bestRtt === Infinity) state.offset = m.serverNow - Date.now();
 			if (m.room?.code && target) rememberRoom(m.room.code, m.room.name, target.action.password);
 			update({ room: m.room });
+			kick();
 			takeSnapshot();
 			// Publication automatique du morceau en cours sur Discord (par l'hôte seulement)
 			if (m.room?.hostId === state.you && settings.discordAutoPost && settings.discordWebhook && currentItem()) postNowPlaying().catch(() => {});

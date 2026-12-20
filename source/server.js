@@ -74,6 +74,7 @@ function publicState(r) {
     settings: r.settings, allowAll: r.settings.control === 'all',
     members: [...r.members.values()].map((m) => ({ id: m.id, name: m.name, status: m.status, statusMsg: m.statusMsg, follow: m.follow, rtt: m.rtt ?? null, joinedAt: m.joinedAt })),
     queue: r.queue, current: r.current, ended: r.ended, playing: r.playing, startedAt: r.startedAt, pausedPos: r.pausedPos,
+    waiting: r.waiting ? { uid: r.waiting.uid, ready: r.waiting.ready.length, total: r.members.size } : null,
     skipVotes: r.skipVotes.size, skipNeeded: Math.max(1, Math.ceil(r.members.size / 2)),
     history: r.history.slice(-40), searchAvailable: tidalApi.enabled, version: VERSION,
   };
@@ -108,16 +109,42 @@ function addChat(r, entry) {
   broadcast(r, { type: 'chat', entry: e });
 }
 
-function startItem(r, index, pos = 0, playing = true) {
+// Attente de départ : quand un morceau est lancé, la salle attend que chacun l'ait chargé (« prêt »)
+// avant de démarrer le chrono, pour que personne ne rate le début. 5 s au maximum.
+const START_WAIT_MS = 5000;
+function startItem(r, index, pos = 0, playing = true, wait = true) {
   const prev = r.queue[r.current];
   if (prev && !r.ended && index !== r.current) { r.history.push({ ...prev, t: now() }); if (r.history.length > 100) r.history.shift(); }
   r.current = index; r.skipVotes.clear(); r.ended = false;
+  r.waiting = null;
+  const it = r.queue[index];
+  if (playing && it && wait && pos < 8000 && r.members.size > 1) {
+    r.playing = false; r.pausedPos = pos; r.startedAt = now() - pos;
+    r.waiting = { uid: it.uid, until: now() + START_WAIT_MS, ready: [] };
+    return;
+  }
   r.playing = playing && index >= 0;
   r.startedAt = now() - pos; r.pausedPos = pos;
 }
+function releaseWait(r, why) {
+  if (!r.waiting) return;
+  r.waiting = null;
+  // Départ programmé 0,7 s dans le futur : chacun lance la lecture au même instant
+  r.playing = true; r.startedAt = now() + 700 - r.pausedPos;
+  (r.log ??= []).push(`${new Date().toISOString().slice(11, 23)} départ (${why})`);
+  pushState(r);
+}
+function checkWait(r) {
+  const w = r.waiting;
+  if (!w) return;
+  if (r.queue[r.current]?.uid !== w.uid) { r.waiting = null; return; }
+  const ids = [...r.members.keys()];
+  if (ids.every((id) => w.ready.includes(id))) return releaseWait(r, 'tout le monde est prêt');
+  if (now() >= w.until) return releaseWait(r, 'délai dépassé');
+}
 
-function next(r) {
-  if (r.current + 1 < r.queue.length) startItem(r, r.current + 1);
+function next(r, wait = true) {
+  if (r.current + 1 < r.queue.length) startItem(r, r.current + 1, 0, true, wait);
   else { const prev = r.queue[r.current]; if (prev && !r.ended) r.history.push({ ...prev, t: now() }); r.playing = false; r.pausedPos = 0; r.ended = true; }
 }
 
@@ -237,7 +264,7 @@ async function handle(ws, member, roomRef, msg) {
   }
 
   // Journal de la salle (pour les rapports de bug) : qui envoie quoi, et quand
-  if (!['status', 'ping', 'chat', 'react', 'report', 'search', 'listRooms'].includes(msg.type)) {
+  if (!['status', 'ping', 'chat', 'react', 'report', 'search', 'listRooms', 'ready'].includes(msg.type)) {
     const brief = msg.type === 'seek' ? ` ${Math.round(msg.pos)}ms` : msg.track ? ` ${msg.track.id}` : msg.tracks ? ` ${msg.tracks.length} morceau(x)` : '';
     (r.log ??= []).push(`${new Date().toISOString().slice(11, 23)} ${member.name}: ${msg.type}${brief}`);
     if (r.log.length > 300) r.log.splice(0, r.log.length - 300);
@@ -263,6 +290,10 @@ async function handle(ws, member, roomRef, msg) {
   const deny = (what = 'contrôler la lecture') => send(ws, { type: 'error', msg: `Seul l'hôte peut ${what} dans cette salle.` });
 
   switch (msg.type) {
+    case 'ready':
+      if (r.waiting && msg.uid === r.waiting.uid && !r.waiting.ready.includes(member.id)) { r.waiting.ready.push(member.id); checkWait(r); pushState(r); }
+      return;
+
     case 'status':
       member.status = clean(msg.status, 16); member.statusMsg = clean(msg.msg, 160); member.follow = !!msg.follow;
       return pushState(r);
@@ -376,11 +407,13 @@ async function handle(ws, member, roomRef, msg) {
     case 'play':
       if (!ctrl) return deny();
       if ((r.current < 0 || r.ended) && r.queue.length) startItem(r, r.current < 0 ? 0 : Math.min(r.current + (r.ended ? 1 : 0), r.queue.length - 1));
+      else if (r.waiting) releaseWait(r, `${member.name} a lancé la lecture`);
       else if (!r.playing && r.current >= 0) { r.playing = true; r.startedAt = now() - r.pausedPos; }
       return pushState(r);
 
     case 'pause':
       if (!ctrl) return deny();
+      r.waiting = null;
       if (r.playing) { r.pausedPos = position(r); r.playing = false; }
       return pushState(r);
 
@@ -489,6 +522,7 @@ function leave(member, roomRef) {
     if (r.hostId) sysChat(r, `${r.members.get(r.hostId).name} est maintenant l'hôte`, 'host');
   }
   if (!r.members.size) r.emptySince = now();
+  checkWait(r);
   sysChat(r, `${member.name} est parti`, 'leave');
   pushState(r);
 }
@@ -498,7 +532,8 @@ setInterval(() => {
   for (const [code, r] of rooms) {
     if (!r.members.size && r.emptySince && now() - r.emptySince > 30 * 60 * 1000) { rooms.delete(code); continue; }
     const it = currentItem(r);
-    if (r.playing && it?.duration > 0 && position(r) >= it.duration + 400) { next(r); pushState(r); }
+    if (r.playing && it?.duration > 0 && position(r) >= it.duration + 400) { next(r, false); pushState(r); }
+    checkWait(r);
   }
 }, 250);
 

@@ -478,6 +478,8 @@ let lastStatus = "";
 let busy = false;
 let forceResync = false;
 let lastLocalTrack: string | null = null;
+let readySent = "";
+let startArmed = "";
 let trackChangedAt = 0;
 
 // Bouton « Me resynchroniser » : recharge le morceau de la salle et se recale
@@ -623,6 +625,39 @@ async function tick() {
 			return report("syncing", "Chargement du morceau…");
 		}
 
+		// Attente de départ : on se met au début du morceau, en pause, et on prévient qu'on est prêt
+		const w = (r as any).waiting as { uid: string; ready: number; total: number } | null;
+		if (w && w.uid === item.uid) {
+			if (local.playing) {
+				await act("waitPause", 800, () => self(() => PlayState.pause()));
+				return report("syncing", "Départ synchronisé…");
+			}
+			// Remis exactement au point de départ (le morceau a déjà démarré chez nous, le saut est accepté)
+			if (Math.abs(local.position - exp) > 350 && local.position > 300) {
+				await act("waitSeek", 1200, () => self(() => PlayState.seek(Math.max(0, exp) / 1000)));
+				return report("syncing", "Départ synchronisé…");
+			}
+			if (readySent !== w.uid) {
+				readySent = w.uid;
+				log(`prêt pour ${item.id}`);
+				send({ type: "ready", uid: w.uid });
+			}
+			return report("syncing", `En attente des autres (${w.ready}/${w.total})…`);
+		}
+
+		// Départ programmé (la salle démarre dans quelques centaines de ms) : on lance pile à l'heure
+		if (r.playing && exp < 0) {
+			if (startArmed !== item.uid) {
+				startArmed = item.uid;
+				const uid = item.uid;
+				log(`départ programmé dans ${Math.round(-exp)} ms`);
+				setTimeout(() => {
+					if (currentItem()?.uid === uid && state.room?.playing) self(() => PlayState.play());
+				}, Math.max(0, -exp));
+			}
+			return report("syncing", "Départ…");
+		}
+
 		if (forceResync) {
 			forceResync = false;
 			report("syncing", "Resynchronisation…");
@@ -639,7 +674,8 @@ async function tick() {
 		prepareNext(r.queue[r.current + 1]);
 		const drift = local.position - exp;
 		if (!r.playing && local.position < 500) return report("synced", "En pause");
-		const tolerance = Date.now() - trackChangedAt < 4000 ? 2000 : 900;
+		// Début de morceau : on se cale finement (le morceau est déjà chargé grâce à l'attente de départ)
+		const tolerance = exp < 8000 ? 450 : Date.now() - trackChangedAt < 4000 ? 2000 : 900;
 		if (Math.abs(drift) > tolerance && (!dur || exp < dur - 2500)) {
 			report("syncing", `Recalage (${(drift / 1000).toFixed(1)} s)`);
 			return act("seek", 2500, () => {
@@ -654,3 +690,5 @@ async function tick() {
 }
 
 safeInterval(unloads, () => void tick(), 400);
+// Appelé à chaque nouvel état de la salle : on réagit tout de suite au lieu d'attendre le prochain passage
+export const kick = () => void tick();
