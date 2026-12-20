@@ -311,6 +311,7 @@ let trackChangedAt = 0;
 export function resync() {
 	for (const k of Object.keys(last)) delete last[k];
 	reported.clear();
+	playTries.clear();
 	userIntentAt = 0;
 	forceResync = true;
 	toast("Resynchronisation…", "info");
@@ -414,35 +415,36 @@ async function tick() {
 			if (r.playing && dur > 0 && exp > dur - 3000 && exp < dur + 4000) return report("syncing", "Morceau suivant…");
 			if (same(local.trackId, nextItem, local) && r.playing && dur > 0 && exp > dur - 6000) return report("syncing", "Morceau suivant…");
 			report("syncing", "Changement de morceau…");
-			return act("play", 4000, async () => {
-				const tries = (playTries.get(item.uid) ?? 0) + 1;
+			const triesSoFar = playTries.get(item.uid) ?? 0;
+			// Après plusieurs essais ratés, on arrête de relancer en boucle : on prévient et on attend
+			if (triesSoFar >= 4) return report("error", "Impossible de lire ce morceau ici · « Me resynchroniser » pour réessayer");
+			return act("play", 3500, async () => {
+				const tries = triesSoFar + 1;
 				playTries.set(item.uid, tries);
-				let mi: MediaItem | undefined;
-				try {
-					mi = await MediaItem.fromId(item.id);
-				} catch {}
 				markSelfQueued(item.id);
 				lastSelfQueueAt = Date.now();
 				pendingPlay = { roomId: item.id, fromLocal: readLocal().trackId, at: Date.now() };
-				// Si le morceau est déjà prévu dans la file de Tidal, on saute dessus au lieu de l'ajouter
-				// une fois de plus (sinon la file d'attente de Tidal se remplit de doublons).
 				const at = localUpcomingIndex(item.id);
-				if (at >= 0) {
-					self(() => {
+				self(() => {
+					if (at >= 0) {
+						// Déjà prévu dans la file de Tidal : on saute dessus (pas de doublon)
 						(redux.actions as any)["playQueue/MOVE_TO"](at);
-						PlayState.play();
-					});
-					return;
-				}
-				if (mi) self(() => mi!.play());
-				// Repli : on laisse Tidal charger le morceau lui-même (utile pour les morceaux importés avec Upload)
-				else self(() => (redux.actions as any)["playQueue/ADD_NOW"]({ context: { type: "UNKNOWN" }, mediaItemIds: [asItemId(item.id)], fromIndex: 0 }));
-				if (tries === 3)
+					} else {
+						// « Lire maintenant » natif de Tidal : une seule commande, pas de course entre « ajouter » et « suivant »
+						(redux.actions as any)["playQueue/ADD_NOW"]({ context: { type: "UNKNOWN" }, mediaItemIds: [asItemId(item.id)], fromIndex: 0 });
+					}
+					PlayState.play();
+				});
+				if (tries === 3) {
+					const mi = await MediaItem.fromId(item.id).catch(() => undefined);
 					toast(
 						item.upload
 							? `« ${item.title ?? "Ce morceau"} » est un morceau importé (Upload) qui n'est pas accessible avec ton compte. Demande à ${item.addedBy ?? "la personne qui l'a ajouté"} de le partager avec toi.`
-							: `« ${item.title ?? "Ce morceau"} » n'est pas disponible avec ton compte Tidal.`,
+							: mi
+								? `Tidal n'arrive pas à lancer « ${item.title ?? "ce morceau"} » chez toi.`
+								: `« ${item.title ?? "Ce morceau"} » n'est pas disponible avec ton compte Tidal.`,
 					);
+				}
 			});
 		}
 		const ending = r.playing && dur > 0 && exp > dur - 1500;
