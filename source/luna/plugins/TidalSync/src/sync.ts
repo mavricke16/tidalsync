@@ -3,7 +3,7 @@ import { Album, MediaItem, PlayState, Playlist, redux, safeInterval } from "@lun
 import { send } from "./connection";
 import { trace, unloads } from "./index.safe";
 import { settings } from "./settings";
-import { canControl, currentItem, expectedPos, state, toast, update, type Local } from "./store";
+import { canAdd, canControl, currentItem, expectedPos, state, toast, update, type Local } from "./store";
 
 // ---- Lecture de l'état de Tidal ----
 // Position en secondes : lecteur en direct si dispo (Luna récent), sinon état Redux extrapolé.
@@ -97,9 +97,9 @@ let selfFlag = false;
 let lastSelfAt = 0;
 let userIntentAt = 0;
 let deniedToastAt = 0;
-export function self<T>(fn: () => T): T {
+export function self<T>(fn: () => T, mark = true): T {
 	selfFlag = true;
-	lastSelfAt = Date.now();
+	if (mark) lastSelfAt = Date.now();
 	try {
 		return fn();
 	} finally {
@@ -125,8 +125,11 @@ const USER_ACTIONS = [
 ];
 // Actions que Tidal fait aussi tout seul en fin de morceau (enchaînement) : ignorées dans les 3 dernières secondes
 const AUTO_AT_END = new Set(["playQueue/MOVE_NEXT", "playbackControls/PLAY"]);
+// Actions que Tidal peut déclencher lui-même juste après une de nos commandes (ignorées pendant 0,9 s)
+const ECHO_AFTER_SELF = new Set(["playbackControls/PLAY", "playbackControls/PAUSE", "playbackControls/TOGGLE_PLAYBACK", "playbackControls/SEEK", "playQueue/MOVE_NEXT"]);
 function onUserAction(type: string) {
-	if (selfFlag || Date.now() - lastSelfAt < 900) return;
+	if (selfFlag) return;
+	if (ECHO_AFTER_SELF.has(type) && Date.now() - lastSelfAt < 900) return;
 	if (AUTO_AT_END.has(type)) {
 		const l = readLocal();
 		if (l.duration > 0 && l.position > l.duration - 3000) return;
@@ -179,6 +182,65 @@ async function infosFor(ids: string[]) {
 	};
 	await Promise.all([worker(), worker(), worker(), worker()]);
 	return out.filter(Boolean);
+}
+
+// ---- « Lire ensuite » / « Ajouter à la file » faits dans Tidal ----
+// Tidal met le morceau dans sa propre file ; on l'ajoute aussi dans la salle, au même endroit.
+const QUEUE_ADDS: Record<string, (p: any) => "next" | "last" | null> = {
+	"playQueue/ADD_NEXT": () => "next",
+	"playQueue/ADD_LAST": () => "last",
+	"playQueue/ADD_MEDIA_ITEMS_TO_QUEUE": (p) => (p?.options?.overwritePlayQueue || p?.options?.fromRemote ? null : p?.position === "next" ? "next" : p?.position === "last" ? "last" : null),
+};
+let lastQueueAdd = { key: "", t: 0 };
+function onQueueAdd(type: string, payload: any) {
+	if (selfFlag || !state.room || !settings.autoFollow) return;
+	const pos = QUEUE_ADDS[type]?.(payload);
+	const ids: string[] = (payload?.mediaItemIds ?? []).map(String).slice(0, 100);
+	if (!pos || !ids.length) return;
+	// La même action peut passer par deux étapes dans Tidal : on ne l'envoie qu'une fois
+	const key = pos + ids.join(",");
+	if (key === lastQueueAdd.key && Date.now() - lastQueueAdd.t < 3000) return;
+	lastQueueAdd = { key, t: Date.now() };
+	if (!canAdd()) return toast("Seul l'hôte peut ajouter des morceaux dans cette salle.");
+	infosFor(ids).then((tracks) => {
+		if (!tracks.length) return;
+		send({ type: pos === "next" ? "addNext" : "add", tracks });
+		toast(`${tracks.length > 1 ? tracks.length + " morceaux ajoutés" : "Ajouté"} à la salle${pos === "next" ? ", juste après" : ""}`, "info");
+	});
+}
+for (const type of Object.keys(QUEUE_ADDS)) {
+	try {
+		redux.intercept(type as any, unloads, (payload: any) => onQueueAdd(type, payload));
+	} catch (e) {
+		trace.err.withContext("intercept " + type)(e);
+	}
+}
+
+// ---- Préparer le prochain morceau de la salle dans la file de Tidal ----
+// Ainsi, en fin de morceau, Tidal enchaîne tout seul sur le bon titre (pas de morceau parasite).
+let preparedKey = "";
+function localNextId(): string | null {
+	try {
+		const pq: any = (redux.store.getState() as any).playQueue;
+		const el = pq?.elements?.[(pq?.currentIndex ?? -1) + 1];
+		return el ? String(el.mediaItemId) : null;
+	} catch {
+		return null;
+	}
+}
+function prepareNext(currentUid: string, nextId: string, nextUid: string) {
+	const key = currentUid + ">" + nextUid;
+	if (preparedKey === key) return;
+	if (localNextId() === nextId) {
+		preparedKey = key;
+		return;
+	}
+	preparedKey = key;
+	self(() => {
+		const ps: any = PlayState;
+		if (typeof ps.playNext === "function") ps.playNext([Number(nextId)]);
+		else (redux.actions as any)["playQueue/ADD_NEXT"]({ mediaItemIds: [Number(nextId)], context: { type: "UNKNOWN" } });
+	}, false);
 }
 
 // ---- Boucle de synchro ----
@@ -266,6 +328,8 @@ async function tick() {
 					}
 				}
 			} else if (item) {
+				const upNext = r.queue[r.current + 1];
+				if (upNext && Date.now() - trackChangedAt > 1500) prepareNext(item.uid, upNext.id, upNext.uid);
 				if (local.playing !== r.playing && ago("fPlay") > 1000) {
 					last.fPlay = Date.now();
 					send({ type: "seek", pos: local.position });
@@ -308,6 +372,9 @@ async function tick() {
 			report("syncing", "Resynchronisation…");
 			return act("seek", 0, () => self(() => PlayState.seek((exp + (r.playing ? settings.seekLatencyMs : 0)) / 1000)));
 		}
+		// Le bon morceau joue : on prépare le suivant de la salle dans la file de Tidal
+		const upNext = r.queue[r.current + 1];
+		if (upNext && local.trackId === item.id && Date.now() - trackChangedAt > 1500) prepareNext(item.uid, upNext.id, upNext.uid);
 		const tolerance = Date.now() - trackChangedAt < 3000 ? 2000 : 800;
 		if (Math.abs(drift) > tolerance && (!dur || exp < dur - 2500)) {
 			report("syncing", `Recalage (${(drift / 1000).toFixed(1)} s)`);
