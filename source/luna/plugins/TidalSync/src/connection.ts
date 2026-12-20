@@ -256,14 +256,41 @@ export function leave() {
 	refreshRooms();
 }
 
-export function copyInvite() {
+// Copie fiable dans Tidal : l'API presse-papiers moderne peut échouer sans rien dire dans l'appli,
+// on passe donc d'abord par une zone de texte temporaire (méthode classique), puis on vérifie.
+export async function copyText(text: string): Promise<boolean> {
+	let ok = false;
+	try {
+		const ta = document.createElement("textarea");
+		ta.value = text;
+		ta.setAttribute("readonly", "");
+		ta.style.cssText = "position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;";
+		document.body.appendChild(ta);
+		ta.focus();
+		ta.select();
+		ok = document.execCommand("copy");
+		ta.remove();
+	} catch {}
+	if (!ok) {
+		try {
+			await navigator.clipboard.writeText(text);
+			ok = true;
+		} catch {}
+	}
+	return ok;
+}
+
+export const inviteText = () => {
+	const r = state.room;
+	if (!r) return "";
+	return `🎧 Rejoins-moi sur TidalSync ! Salle « ${r.name} » — code ${r.code}${r.locked ? " (demande-moi le mot de passe)" : ""}.\nDans Tidal : bouton TidalSync en bas à droite (ou Ctrl+Shift+Y) → « Rejoindre avec un code ».`;
+};
+
+export async function copyInvite() {
 	const r = state.room;
 	if (!r) return;
-	const text = `🎧 Rejoins-moi sur TidalSync ! Salle « ${r.name} » — code ${r.code}${r.locked ? " (demande-moi le mot de passe)" : ""}.\nDans Tidal : bouton TidalSync en bas à droite (ou Ctrl+Shift+Y) → « Rejoindre avec un code ».`;
-	navigator.clipboard.writeText(text).then(
-		() => toast("Invitation copiée : colle-la sur Discord !", "info"),
-		() => toast("Code de la salle : " + r.code, "info"),
-	);
+	if (await copyText(inviteText())) toast("Invitation copiée : colle-la sur Discord !", "info");
+	else toast(`Copie impossible. Code de la salle : ${r.code}`);
 }
 
 safeInterval(unloads, () => send({ type: "ping", t: Date.now(), rtt: state.rtt ?? undefined }), 4000);
