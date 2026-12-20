@@ -14,7 +14,7 @@ import { installGuard } from './lib/guard.js';
 const guard = installGuard('TidalSync-Serveur');
 
 const PORT = Number(process.env.PORT || 8787);
-const VERSION = 2;
+const VERSION = 3;
 const rooms = new Map();
 const REACTIONS = ['🔥', '❤️', '😂', '😮', '👏', '🎉', '💀', '🥶', '🕺', '😭'];
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -44,7 +44,8 @@ function newRoom({ code, name, isPublic = false, password = '' }) {
   return {
     code, name: name || `Salle ${code}`, isPublic, password, hostId: null, members: new Map(),
     queue: [], current: -1, ended: false, playing: false, startedAt: 0, pausedPos: 0,
-    settings: { control: 'all', add: 'all', queueMode: 'normal' },
+    settings: { control: 'all', add: 'all', queueMode: 'normal', radio: false },
+    radioSeed: null, chatSeq: 0,
     chat: [], history: [], skipVotes: new Set(), createdAt: now(), emptySince: 0,
   };
 }
@@ -79,7 +80,22 @@ function publicState(r) {
 function send(ws, msg) { if (ws.readyState === 1) ws.send(JSON.stringify(msg)); }
 function broadcast(r, msg) { for (const m of r.members.values()) send(m.ws, msg); }
 // Les changements d'état sont regroupés (un envoi par tranche de 50 ms au plus).
+// Mode radio : quand il ne reste plus rien après le morceau en cours, on demande à l'hôte
+// (son plugin Tidal) d'ajouter des morceaux similaires.
+function checkRadio(r) {
+  if (!r.settings.radio) return;
+  const it = r.queue[r.current];
+  if (!it || r.ended && !r.queue.length) return;
+  if (r.queue.length - r.current - 1 > 0) return;
+  if (r.radioSeed === it.uid) return;
+  const host = r.members.get(r.hostId);
+  if (!host) return;
+  r.radioSeed = it.uid;
+  const played = [...r.history.map((h) => h.id), ...r.queue.map((q) => q.id)].slice(-200);
+  send(host.ws, { type: 'radioNeeded', seed: it.id, exclude: played });
+}
 function pushState(r) {
+  checkRadio(r);
   if (r.pushTimer) return;
   r.pushTimer = setTimeout(() => { r.pushTimer = null; broadcast(r, { type: 'state', room: publicState(r), serverNow: now() }); }, 30);
 }
@@ -103,17 +119,19 @@ function next(r) {
   else { const prev = r.queue[r.current]; if (prev && !r.ended) r.history.push({ ...prev, t: now() }); r.playing = false; r.pausedPos = 0; r.ended = true; }
 }
 
-// File « chacun son tour » : les morceaux à venir alternent entre les personnes qui les ont ajoutés.
-// Les morceaux « juste après » (épinglés) restent en tête.
-function reorderFair(r) {
-  if (r.settings.queueMode !== 'fair') return;
-  const start = r.ended ? r.current + 1 : r.current + 1;
+// Ordre des morceaux à venir : les épinglés (« juste après ») restent en tête, puis les plus votés,
+// puis, en mode « chacun son tour », alternance entre les personnes qui les ont ajoutés.
+const byVotes = (list) => list.map((it, i) => ({ it, i })).sort((a, b) => (b.it.votes?.length || 0) - (a.it.votes?.length || 0) || a.i - b.i).map((x) => x.it);
+function reorder(r) {
+  const start = r.current + 1;
   const head = r.queue.slice(0, Math.max(0, start));
   const upcoming = r.queue.slice(Math.max(0, start));
   const pinned = [];
   while (upcoming.length && upcoming[0].pinned) pinned.push(upcoming.shift());
+  if (r.settings.queueMode !== 'fair') { r.queue = head.concat(pinned, byVotes(upcoming)); return; }
   const byUser = new Map();
   for (const it of upcoming) { const k = it.addedById || it.addedBy; if (!byUser.has(k)) byUser.set(k, []); byUser.get(k).push(it); }
+  for (const [k, list] of byUser) byUser.set(k, byVotes(list));
   // Celui qui a ajouté le morceau en cours passe en dernier au prochain tour
   const curBy = (r.queue[r.current]?.addedById) || null;
   const order = [...byUser.keys()];
@@ -122,13 +140,14 @@ function reorderFair(r) {
   for (let round = 0; fair.length < upcoming.length; round++) for (const k of order) { const it = byUser.get(k)[round]; if (it) fair.push(it); }
   r.queue = head.concat(pinned, fair);
 }
+const reorderFair = reorder;
 
 function makeItem(t, member, pinned = false) {
   return {
     uid: randomUUID().slice(0, 8), id: String(t.id),
     title: clean(t.title, 200) || null, artist: clean(t.artist, 200) || null,
     cover: typeof t.cover === 'string' && /^https:\/\//.test(t.cover) ? t.cover : null,
-    duration: Number(t.duration) > 0 ? Number(t.duration) : 0, addedBy: member.name, addedById: member.id, pinned,
+    duration: Number(t.duration) > 0 ? Number(t.duration) : 0, addedBy: member.name, addedById: member.id, pinned, votes: [],
   };
 }
 
@@ -144,6 +163,27 @@ async function resolveTracks(ref, explicit, given) {
   const list = await tidalApi.collection(ref.type, ref.id);
   if (!list.length) throw new Error('Aucun morceau trouvé dans ce lien.');
   return list;
+}
+
+// Après un redémarrage du serveur, le premier membre qui revient reconstruit la salle à l'identique.
+function restoreRoom(code, snap, password) {
+  const room = newRoom({ code, name: clean(snap.name, 40), isPublic: !!snap.isPublic, password });
+  const st = snap.settings || {};
+  room.settings = {
+    control: st.control === 'host' ? 'host' : 'all', add: st.add === 'host' ? 'host' : 'all',
+    queueMode: st.queueMode === 'fair' ? 'fair' : 'normal', radio: !!st.radio,
+  };
+  room.queue = (Array.isArray(snap.queue) ? snap.queue : []).slice(0, 2000).filter((t) => t && /^\d+$/.test(String(t.id))).map((t) => ({
+    ...makeItem(t, { name: clean(t.addedBy, 24) || '?', id: clean(t.addedById, 16) }, !!t.pinned), uid: clean(t.uid, 16) || randomUUID().slice(0, 8), votes: [],
+  }));
+  room.current = Math.max(-1, Math.min(room.queue.length - 1, Number(snap.current) | 0));
+  room.ended = !!snap.ended;
+  const pos = Math.max(0, Number(snap.pos) || 0);
+  room.playing = !!snap.playing && room.current >= 0 && !room.ended;
+  room.startedAt = now() - pos; room.pausedPos = pos;
+  room.history = (Array.isArray(snap.history) ? snap.history : []).slice(-40).filter((t) => t && t.id).map((t) => ({ ...makeItem(t, { name: clean(t.addedBy, 24) || '?', id: '' }), t: Number(t.t) || now() }));
+  rooms.set(code, room);
+  return room;
 }
 
 function enter(ws, member, roomRef, room, name) {
@@ -171,7 +211,13 @@ async function handle(ws, member, roomRef, msg) {
       return enter(ws, member, roomRef, room, name);
     }
     if (msg.type === 'join') {
-      const room = rooms.get(normCode(msg.code));
+      let room = rooms.get(normCode(msg.code));
+      if (!room && msg.restore && typeof msg.restore === 'object' && normCode(msg.restore.code) === normCode(msg.code) && normCode(msg.code).length >= 3) {
+        room = restoreRoom(normCode(msg.code), msg.restore, clean(msg.password, 64));
+        enter(ws, member, roomRef, room, name);
+        sysChat(room, 'Salle rétablie après un redémarrage du serveur', 'settings');
+        return;
+      }
       if (!room) return send(ws, { type: 'error', fatal: true, code: 'notFound', msg: 'Aucune salle avec ce code. Vérifie le code, ou crée une salle.' });
       if (room.password && room.password !== clean(msg.password, 64)) return send(ws, { type: 'error', fatal: true, code: msg.password ? 'badPassword' : 'needPassword', msg: msg.password ? 'Mot de passe incorrect.' : 'Cette salle demande un mot de passe.' });
       return enter(ws, member, roomRef, room, name);
@@ -221,7 +267,8 @@ async function handle(ws, member, roomRef, msg) {
       try { tracks = await resolveTracks(parseTrackRef(msg.url), msg.track, msg.tracks); }
       catch (e) { return send(ws, { type: 'error', msg: e.message }); }
       if (!tracks.length) return send(ws, { type: 'error', msg: 'Lien Tidal non reconnu. Exemple : https://tidal.com/browse/track/12345678' });
-      const items = tracks.slice(0, 500).map((t) => makeItem(t, member, type !== 'add'));
+      const by = msg.radio ? { name: 'Radio 📻', id: 'radio' } : member;
+      const items = tracks.slice(0, 500).map((t) => makeItem(t, by, type !== 'add'));
       if (r.queue.length + items.length > 2000) return send(ws, { type: 'error', msg: 'La file est pleine.' });
       if (type === 'add') {
         const wasIdle = r.current === -1 || r.ended;
@@ -234,7 +281,8 @@ async function handle(ws, member, roomRef, msg) {
         if (type === 'playNow') startItem(r, at, Number(msg.pos) > 0 ? Number(msg.pos) : 0, msg.playing !== false);
         else if (r.current === -1 || r.ended) startItem(r, at);
       }
-      sysChat(r, `${member.name} a ajouté ${items.length > 1 ? items.length + ' morceaux' : (items[0].title || 'un morceau')}`, 'add');
+      if (msg.radio) sysChat(r, `Radio : ${items.length} morceau${items.length > 1 ? 'x' : ''} similaire${items.length > 1 ? 's' : ''} ajouté${items.length > 1 ? 's' : ''}`, 'radio');
+      else sysChat(r, `${member.name} a ajouté ${items.length > 1 ? items.length + ' morceaux' : (items[0].title || 'un morceau')}`, 'add');
       return pushState(r);
     }
 
@@ -316,6 +364,16 @@ async function handle(ws, member, roomRef, msg) {
       return pushState(r);
     }
 
+    case 'vote': {
+      const it = r.queue.find((x) => x.uid === msg.uid);
+      if (!it || r.queue.indexOf(it) <= r.current) return;
+      it.votes = it.votes || [];
+      const i = it.votes.indexOf(member.id);
+      if (i >= 0) it.votes.splice(i, 1); else it.votes.push(member.id);
+      reorder(r);
+      return pushState(r);
+    }
+
     case 'react': {
       if (!REACTIONS.includes(msg.emoji)) return;
       if (now() - (member.lastReact || 0) < 250) return; member.lastReact = now();
@@ -325,7 +383,12 @@ async function handle(ws, member, roomRef, msg) {
     case 'chat': {
       const text = clean(msg.text, 500); if (!text) return;
       if (now() - (member.lastChat || 0) < 400) return; member.lastChat = now();
-      return addChat(r, { from: member.name, fromId: member.id, text });
+      let replyTo;
+      if (msg.replyTo && typeof msg.replyTo === 'object') {
+        const orig = r.chat.find((c) => c.cid === Number(msg.replyTo.cid));
+        if (orig && !orig.system) replyTo = { cid: orig.cid, from: orig.from, text: orig.text.slice(0, 120) };
+      }
+      return addChat(r, { cid: ++r.chatSeq, from: member.name, fromId: member.id, text, replyTo });
     }
 
     case 'settings': {
@@ -336,6 +399,7 @@ async function handle(ws, member, roomRef, msg) {
       if (typeof msg.password === 'string' && clean(msg.password, 64) !== r.password) { r.password = clean(msg.password, 64); changes.push(r.password ? 'mot de passe changé' : 'mot de passe retiré'); }
       if (msg.control === 'all' || msg.control === 'host') if (msg.control !== r.settings.control) { r.settings.control = msg.control; changes.push(msg.control === 'all' ? 'tout le monde contrôle la lecture' : "seul l'hôte contrôle la lecture"); }
       if (msg.add === 'all' || msg.add === 'host') if (msg.add !== r.settings.add) { r.settings.add = msg.add; changes.push(msg.add === 'all' ? 'tout le monde peut ajouter' : "seul l'hôte peut ajouter"); }
+      if (typeof msg.radio === 'boolean' && msg.radio !== r.settings.radio) { r.settings.radio = msg.radio; r.radioSeed = null; changes.push(msg.radio ? 'mode radio activé' : 'mode radio désactivé'); }
       if (msg.queueMode === 'normal' || msg.queueMode === 'fair') if (msg.queueMode !== r.settings.queueMode) {
         r.settings.queueMode = msg.queueMode;
         for (const it of r.queue) it.pinned = false;
@@ -354,7 +418,7 @@ async function handle(ws, member, roomRef, msg) {
 
     case 'giveHost': {
       if (!isHost(r, member) || !r.members.has(msg.id)) return;
-      r.hostId = msg.id; sysChat(r, `${r.members.get(msg.id).name} est maintenant l'hôte`, 'host');
+      r.hostId = msg.id; r.radioSeed = null; sysChat(r, `${r.members.get(msg.id).name} est maintenant l'hôte`, 'host');
       return pushState(r);
     }
 

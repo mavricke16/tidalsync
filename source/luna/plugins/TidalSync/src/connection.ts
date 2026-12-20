@@ -2,7 +2,10 @@ import { redux, safeInterval, safeTimeout } from "@luna/lib";
 
 import { trace, unloads } from "./index.safe";
 import { DEFAULT_SERVER, settings } from "./settings";
-import { state, toast, update, updateLobby } from "./store";
+import { postNowPlaying } from "./discord";
+import { domNotify, pageOpen } from "./notify";
+import { colorFor, currentItem, mentionsMe, serverNow, state, toast, update, updateLobby } from "./store";
+import { trackRadio } from "./tidalActions";
 
 // Connexion au serveur TidalSync (wss://, ou ws://localhost pour tester sur le même PC).
 // La page Tidal est en https : Chromium y interdit ws:// vers une autre machine.
@@ -16,6 +19,31 @@ let gen = 0;
 let bestRtt = Infinity;
 let reactionId = 0;
 let welcomeAt = 0;
+// Copie de la salle, pour la rétablir si le serveur a redémarré entre-temps
+// (gardée aussi entre deux lancements de Tidal, pour retrouver la salle après une mise à jour)
+let snapshot: any = settings.lastSnapshot ?? null;
+let lastSaved = 0;
+function takeSnapshot() {
+	const r = state.room;
+	if (!r) return;
+	snapshot = { code: r.code, name: r.name, isPublic: r.isPublic, settings: r.settings, queue: r.queue.slice(-300), current: r.current - Math.max(0, r.queue.length - 300), ended: r.ended, playing: r.playing, startedAt: r.startedAt, pausedPos: r.pausedPos, history: r.history.slice(-20), savedAt: Date.now() };
+	if (Date.now() - lastSaved > 5000) {
+		lastSaved = Date.now();
+		settings.lastSnapshot = snapshot;
+	}
+}
+function snapshotFor(code: string) {
+	if (!snapshot || snapshot.code !== code) return undefined;
+	let pos = snapshot.playing ? serverNow() - snapshot.startedAt : snapshot.pausedPos;
+	let playing = snapshot.playing;
+	const cur = snapshot.queue?.[snapshot.current];
+	// Copie trop ancienne ou morceau déjà fini : on reprend ce morceau au début, en pause
+	if (Date.now() - (snapshot.savedAt ?? 0) > 6 * 3600e3 || (cur?.duration && pos > cur.duration - 1000)) {
+		pos = 0;
+		playing = false;
+	}
+	return { ...snapshot, playing, pos: Math.max(0, pos) };
+}
 
 export const normalizeUrl = (raw: string) => {
 	let url = (raw || DEFAULT_SERVER).trim().replace(/\/+$/, "");
@@ -87,14 +115,34 @@ function onMessage(m: any) {
 			updateLobby({ pending: "", passwordFor: "", error: "" });
 			return;
 		}
-		case "state":
+		case "state": {
 			if (bestRtt === Infinity) state.offset = m.serverNow - Date.now();
 			if (m.room?.code && target) rememberRoom(m.room.code, m.room.name, target.action.password);
-			return update({ room: m.room });
+			update({ room: m.room });
+			takeSnapshot();
+			// Publication automatique du morceau en cours sur Discord (par l'hôte seulement)
+			if (m.room?.hostId === state.you && settings.discordAutoPost && settings.discordWebhook && currentItem()) postNowPlaying().catch(() => {});
+			return;
+		}
+		case "radioNeeded": {
+			if (state.room?.hostId !== state.you) return;
+			trackRadio(String(m.seed), m.exclude || [])
+				.then((tracks) => tracks.length && send({ type: "add", radio: true, tracks }))
+				.catch((e) => {
+					trace.err.withContext("radio")(e);
+					toast("Mode radio : impossible de trouver des morceaux similaires pour l'instant.");
+				});
+			return;
+		}
 		case "chat": {
 			const e = m.entry;
 			update({ chat: [...state.chat.slice(-199), e], unread: state.unread + (e.system ? 0 : 1) });
 			if (e.system && (e.kind === "join" || e.kind === "leave" || e.kind === "host") && Date.now() - welcomeAt > 1500) toast(e.text, "info");
+			if (!e.system && e.fromId !== state.you) {
+				const mention = mentionsMe(e.text);
+				if (!pageOpen()) domNotify(mention ? `${e.from} t'a mentionné` : e.from, e.text, colorFor(e.fromId || e.from));
+				else if (mention) toast(`${e.from} t'a mentionné : ${e.text}`, "info");
+			}
 			return;
 		}
 		case "reaction": {
@@ -126,7 +174,8 @@ function onMessage(m: any) {
 
 function onOpen() {
 	if (!target) return;
-	send({ ...target.action, name: target.name });
+	const restore = target.action.type === "join" ? snapshotFor(target.action.code) : undefined;
+	send({ ...target.action, name: target.name, ...(restore ? { restore } : {}) });
 	send({ type: "ping", t: Date.now() });
 }
 
@@ -197,6 +246,8 @@ export const joinRoom = (name: string, code: string, password = "") => start(nam
 
 export function leave() {
 	send({ type: "leave" });
+	snapshot = null;
+	settings.lastSnapshot = null;
 	target = null;
 	settings.lastCode = "";
 	close();

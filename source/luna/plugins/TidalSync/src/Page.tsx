@@ -12,6 +12,9 @@ import {
 	expectedPos,
 	initials,
 	isHost,
+	mentionsMe,
+	state,
+	toast,
 	update,
 	updateLobby,
 	useStore,
@@ -19,7 +22,9 @@ import {
 	type Member,
 	type RoomSummary,
 } from "./store";
+import { isWebhook, shareInvite } from "./discord";
 import { addCurrent, addFromLink, resync } from "./sync";
+import { addFavorite, saveAsPlaylist } from "./tidalActions";
 
 // ---------- Petits utilitaires ----------
 const fmt = (ms?: number) => {
@@ -343,6 +348,34 @@ function Reactions() {
 	);
 }
 
+const liked = new Set<string>();
+function LikeButton({ trackId }: { trackId: string }) {
+	const [on, setOn] = React.useState(liked.has(trackId));
+	const [busy, setBusy] = React.useState(false);
+	React.useEffect(() => setOn(liked.has(trackId)), [trackId]);
+	return (
+		<button
+			className={cx("ts-like", on && "ts-liked")}
+			disabled={busy || on}
+			title={on ? "Dans tes favoris Tidal" : "Coup de cœur : ajouter à tes favoris Tidal"}
+			onClick={async () => {
+				setBusy(true);
+				try {
+					await addFavorite(trackId);
+					liked.add(trackId);
+					setOn(true);
+					toast("Ajouté à tes favoris Tidal ❤", "info");
+				} catch {
+					toast("Impossible d'ajouter aux favoris pour l'instant.");
+				}
+				setBusy(false);
+			}}
+		>
+			{on ? "♥" : "♡"}
+		</button>
+	);
+}
+
 function NowPlaying() {
 	const st = useStore();
 	const r = st.room!;
@@ -359,7 +392,10 @@ function NowPlaying() {
 			</div>
 			<div className="ts-np-right">
 				<div className="ts-np-label">{r.playing ? "En lecture" : it ? "En pause" : ""}</div>
-				<div className="ts-np-title">{it ? it.title || `Morceau ${it.id}` : r.ended ? "File terminée" : "Rien en cours"}</div>
+				<div className="ts-np-titlerow">
+					<div className="ts-np-title">{it ? it.title || `Morceau ${it.id}` : r.ended ? "File terminée" : "Rien en cours"}</div>
+					{it && <LikeButton trackId={it.id} />}
+				</div>
 				<div className="ts-np-artist">{it ? it.artist || "" : "Clic droit sur un titre dans Tidal → « TidalSync : ajouter »"}</div>
 				{it?.addedBy && (
 					<div className="ts-np-by">
@@ -455,7 +491,12 @@ function QueueRow({ q, i }: { q: Item; i: number }) {
 				</div>
 				<div className="ts-t2">{q.artist || "…"}</div>
 			</div>
-			<Avatar id={q.addedById} name={q.addedBy} size={20} />
+			{!current && (
+				<button className={cx("ts-vote", q.votes?.includes(st.you ?? "") && "ts-voted")} onClick={() => send({ type: "vote", uid: q.uid })} title="Voter pour faire remonter ce morceau">
+					👍{q.votes?.length ? <span>{q.votes.length}</span> : null}
+				</button>
+			)}
+			{q.addedById === "radio" ? <span className="ts-radio-dot" title="Ajouté par la radio">📻</span> : <Avatar id={q.addedById} name={q.addedBy} size={20} />}
 			<span className="ts-dur">{q.duration ? fmt(q.duration) : ""}</span>
 			<div className="ts-acts">
 				{ctrl && !current && (
@@ -473,10 +514,43 @@ function QueueRow({ q, i }: { q: Item; i: number }) {
 	);
 }
 
+function SavePlaylistModal({ onClose }: { onClose: () => void }) {
+	const st = useStore();
+	const r = st.room!;
+	const ids = [...new Set([...r.history.map((h) => h.id), ...r.queue.map((q) => q.id)])];
+	const date = new Date().toLocaleDateString("fr-FR", { day: "numeric", month: "long" });
+	const [title, setTitle] = React.useState(`${r.name} · ${date}`);
+	const [busy, setBusy] = React.useState(false);
+	const save = async () => {
+		setBusy(true);
+		try {
+			await saveAsPlaylist(title.trim() || r.name, ids, `Session TidalSync « ${r.name} » avec ${r.members.map((m) => m.name).join(", ")}`);
+			toast(`Playlist « ${title} » créée dans ta collection Tidal (${ids.length} morceaux)`, "info");
+			onClose();
+		} catch {
+			toast("Impossible de créer la playlist pour l'instant.");
+			setBusy(false);
+		}
+	};
+	return (
+		<Modal title="Sauvegarder en playlist" onClose={onClose}>
+			<div className="ts-hint" style={{ marginTop: 0 }}>
+				Crée une playlist dans ta collection Tidal avec les {ids.length} morceaux de la session (déjà joués, en cours et à suivre).
+			</div>
+			<label>Nom de la playlist</label>
+			<input value={title} onChange={(e) => setTitle(e.target.value)} maxLength={80} autoFocus />
+			<button className="ts-primary ts-block" style={{ marginTop: 16 }} disabled={busy || !ids.length} onClick={save}>
+				{busy ? "Création…" : "Créer la playlist"}
+			</button>
+		</Modal>
+	);
+}
+
 function QueueTab() {
 	const st = useStore();
 	const r = st.room!;
 	const ctrl = canControl();
+	const [saving, setSaving] = React.useState(false);
 	const played = r.queue.map((q, i) => ({ q, i })).filter(({ i }) => (r.ended ? i <= r.current : i < r.current));
 	const cur = !r.ended && r.current >= 0 && r.queue[r.current] ? [{ q: r.queue[r.current], i: r.current }] : [];
 	const next = r.queue.map((q, i) => ({ q, i })).filter(({ i }) => i > r.current);
@@ -486,7 +560,15 @@ function QueueTab() {
 				<span className={cx("ts-badge", r.settings.queueMode === "fair" && "ts-badge-on")} title="Réglable par l'hôte">
 					{r.settings.queueMode === "fair" ? "Chacun son tour" : "File normale"}
 				</span>
+				{r.settings.radio && (
+					<span className="ts-badge ts-badge-on" title="Quand la file est vide, des morceaux similaires sont ajoutés">
+						📻 Radio
+					</span>
+				)}
 				<div style={{ flex: 1 }} />
+				<button className="ts-icon" disabled={!r.queue.length && !r.history.length} onClick={() => setSaving(true)} title="Sauvegarder la session en playlist Tidal">
+					💾
+				</button>
 				<button className="ts-icon" disabled={!ctrl || next.length < 2} onClick={() => send({ type: "shuffle" })} title="Mélanger la suite">
 					{I.shuffle}
 				</button>
@@ -554,49 +636,133 @@ function QueueTab() {
 					</details>
 				)}
 			</div>
+			{saving && <SavePlaylistModal onClose={() => setSaving(false)} />}
 		</div>
+	);
+}
+
+// Texte d'un message avec les @mentions mises en valeur
+function RichText({ text }: { text: string }) {
+	const st = useStore();
+	const names = (st.room?.members ?? []).map((m) => m.name).sort((a, b) => b.length - a.length);
+	if (!names.length) return <>{text}</>;
+	const esc = names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+	const parts = text.split(new RegExp(`(@(?:${esc}))(?![\\w-])`, "gi"));
+	return (
+		<>
+			{parts.map((p, i) =>
+				i % 2 ? (
+					<span key={i} className="ts-mention">
+						{p}
+					</span>
+				) : (
+					<React.Fragment key={i}>{p}</React.Fragment>
+				),
+			)}
+		</>
 	);
 }
 
 function ChatTab() {
 	const st = useStore();
 	const [v, setV] = React.useState("");
+	const [sel, setSel] = React.useState(0);
 	const ref = React.useRef<HTMLDivElement>(null);
+	const input = React.useRef<HTMLInputElement>(null);
 	React.useEffect(() => {
 		if (ref.current) ref.current.scrollTop = 1e9;
 	}, [st.chat.length]);
+	// Suggestions quand on tape @
+	const at = /(^|\s)@([^\s@]*)$/.exec(v);
+	const suggestions = at ? (st.room?.members ?? []).filter((m) => m.id !== st.you && m.name.toLowerCase().startsWith(at[2].toLowerCase())).slice(0, 5) : [];
+	const pick = (name: string) => {
+		setV(v.replace(/@([^\s@]*)$/, `@${name} `));
+		setSel(0);
+		input.current?.focus();
+	};
 	const go = () => {
-		if (v.trim()) send({ type: "chat", text: v.trim() });
+		if (v.trim()) send({ type: "chat", text: v.trim(), ...(st.replyTo ? { replyTo: { cid: st.replyTo.cid } } : {}) });
 		setV("");
+		update({ replyTo: null });
+	};
+	const onKey = (e: React.KeyboardEvent) => {
+		if (suggestions.length && (e.key === "Tab" || (e.key === "Enter" && at && at[2] !== suggestions[sel]?.name))) {
+			e.preventDefault();
+			return pick(suggestions[Math.min(sel, suggestions.length - 1)].name);
+		}
+		if (suggestions.length && e.key === "ArrowDown") return setSel((sel + 1) % suggestions.length);
+		if (suggestions.length && e.key === "ArrowUp") return setSel((sel - 1 + suggestions.length) % suggestions.length);
+		if (e.key === "Escape" && st.replyTo) return update({ replyTo: null });
+		if (e.key === "Enter") go();
 	};
 	return (
 		<div className="ts-tabbody">
 			<div className="ts-scroll ts-chat" ref={ref}>
-				{!st.chat.length && <div className="ts-empty">Dites bonjour 👋</div>}
+				{!st.chat.length && <div className="ts-empty">Dites bonjour 👋 · Tape @ pour mentionner quelqu'un</div>}
 				{st.chat.map((c, i) =>
 					c.system ? (
 						<div key={i} className="ts-sys">
 							{c.text}
 						</div>
 					) : (
-						<div key={i} className={cx("ts-msg", c.fromId === st.you && "ts-mine")}>
+						<div key={i} className={cx("ts-msg", c.fromId === st.you && "ts-mine", c.fromId !== st.you && mentionsMe(c.text) && "ts-msg-mention")}>
 							<Avatar id={c.fromId} name={c.from} size={26} />
 							<div className="ts-bubble">
+								{c.replyTo && (
+									<div className="ts-quote">
+										<b>{c.replyTo.from}</b> {c.replyTo.text}
+									</div>
+								)}
 								<div className="ts-msg-head">
 									<b style={{ color: colorFor(c.fromId || c.from) }}>{c.from}</b>
 									<span>{new Date(c.t).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}</span>
 								</div>
-								<div className="ts-msg-text">{c.text}</div>
+								<div className="ts-msg-text">
+									<RichText text={c.text} />
+								</div>
 							</div>
+							{c.cid != null && (
+								<button
+									className="ts-icon ts-reply-btn"
+									title="Répondre"
+									onClick={() => {
+										update({ replyTo: { cid: c.cid!, from: c.from ?? "", text: c.text } });
+										input.current?.focus();
+									}}
+								>
+									↩
+								</button>
+							)}
 						</div>
 					),
 				)}
 			</div>
-			<div className="ts-row ts-chat-input">
-				<input value={v} onChange={(e) => setV(e.target.value)} onKeyDown={(e) => e.key === "Enter" && go()} maxLength={500} placeholder="Message…" />
-				<button className="ts-primary" onClick={go}>
-					Envoyer
-				</button>
+			{st.replyTo && (
+				<div className="ts-replybar">
+					<span>
+						↩ Réponse à <b>{st.replyTo.from}</b> : {st.replyTo.text.slice(0, 80)}
+					</span>
+					<button className="ts-icon" onClick={() => update({ replyTo: null })}>
+						✕
+					</button>
+				</div>
+			)}
+			<div className="ts-chat-input">
+				{suggestions.length > 0 && (
+					<div className="ts-suggest">
+						{suggestions.map((m, i) => (
+							<button key={m.id} className={cx(i === sel && "ts-on")} onMouseDown={(e) => (e.preventDefault(), pick(m.name))}>
+								<Avatar id={m.id} name={m.name} size={20} /> {m.name}
+							</button>
+						))}
+					</div>
+				)}
+				<div className="ts-row">
+					<input ref={input} value={v} onChange={(e) => (setV(e.target.value), setSel(0))} onKeyDown={onKey} maxLength={500} placeholder="Message… (@ pour mentionner)" />
+					<button className="ts-primary" onClick={go}>
+						Envoyer
+					</button>
+				</div>
 			</div>
 		</div>
 	);
@@ -689,8 +855,9 @@ function SettingsModal({ onClose }: { onClose: () => void }) {
 	const [control, setControl] = React.useState(r.settings.control);
 	const [add, setAdd] = React.useState(r.settings.add);
 	const [mode, setMode] = React.useState(r.settings.queueMode);
+	const [radio, setRadio] = React.useState(!!r.settings.radio);
 	const save = () => {
-		send({ type: "settings", name, isPublic, control, add, queueMode: mode, ...(changePw ? { password: pw } : {}) });
+		send({ type: "settings", name, isPublic, control, add, queueMode: mode, radio, ...(changePw ? { password: pw } : {}) });
 		onClose();
 	};
 	return (
@@ -742,9 +909,79 @@ function SettingsModal({ onClose }: { onClose: () => void }) {
 				onChange={setMode}
 			/>
 			<div className="ts-hint">« Chacun son tour » alterne les morceaux de chaque personne, pour que personne ne monopolise la file.</div>
+			<label>Mode radio</label>
+			<Segmented
+				value={radio ? "on" : "off"}
+				options={[
+					["off", "Désactivé"],
+					["on", "📻 Activé"],
+				]}
+				onChange={(v) => setRadio(v === "on")}
+			/>
+			<div className="ts-hint">Quand la file arrive au bout, des morceaux similaires au dernier joué sont ajoutés automatiquement.</div>
 			<button className="ts-primary ts-block" style={{ marginTop: 16 }} onClick={save}>
 				Enregistrer
 			</button>
+		</Modal>
+	);
+}
+
+function DiscordModal({ onClose }: { onClose: () => void }) {
+	const [url, setUrl] = React.useState(settings.discordWebhook || "");
+	const [auto, setAuto] = React.useState(!!settings.discordAutoPost);
+	const [editing, setEditing] = React.useState(!settings.discordWebhook);
+	const [busy, setBusy] = React.useState(false);
+	const valid = isWebhook(url);
+	const saveUrl = () => {
+		settings.discordWebhook = url.trim();
+		setEditing(false);
+	};
+	return (
+		<Modal title="Partager sur Discord" onClose={onClose}>
+			{editing ? (
+				<>
+					<div className="ts-hint" style={{ marginTop: 0, lineHeight: 1.6 }}>
+						Une seule fois : dans Discord, ouvre les <b>paramètres du salon</b> où poster → <b>Intégrations</b> → <b>Webhooks</b> → <b>Nouveau webhook</b> → <b>Copier l'URL du webhook</b>, puis colle-la ici. Elle reste sur ton PC.
+					</div>
+					<label>URL du webhook</label>
+					<input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://discord.com/api/webhooks/…" autoFocus />
+					{url && !valid && <div className="ts-hint ts-bad-text">Ce n'est pas une adresse de webhook Discord.</div>}
+					<button className="ts-primary ts-block" style={{ marginTop: 14 }} disabled={!valid} onClick={saveUrl}>
+						Enregistrer
+					</button>
+				</>
+			) : (
+				<>
+					<div className="ts-hint" style={{ marginTop: 0 }}>
+						Salon Discord relié.{" "}
+						<button className="ts-link" onClick={() => setEditing(true)}>
+							Changer
+						</button>
+					</div>
+					<button
+						className="ts-primary ts-block"
+						style={{ marginTop: 12 }}
+						disabled={busy}
+						onClick={async () => {
+							setBusy(true);
+							try {
+								await shareInvite();
+								toast("Invitation postée sur Discord !", "info");
+								onClose();
+							} catch {
+								toast("Impossible de poster sur Discord. Vérifie l'URL du webhook.");
+							}
+							setBusy(false);
+						}}
+					>
+						{busy ? "Envoi…" : "Poster l'invitation dans le salon"}
+					</button>
+					<label className="ts-switch" style={{ margin: "16px 0 0" }}>
+						<input type="checkbox" checked={auto} onChange={(e) => setAuto((settings.discordAutoPost = e.target.checked))} />
+						<span>Poster chaque nouveau morceau dans le salon (quand je suis l'hôte)</span>
+					</label>
+				</>
+			)}
 		</Modal>
 	);
 }
@@ -756,6 +993,7 @@ function RoomView() {
 	const accent = useAccent(it?.cover);
 	const [tab, setTab] = React.useState<"queue" | "chat" | "members">("queue");
 	const [showSettings, setShowSettings] = React.useState(false);
+	const [showDiscord, setShowDiscord] = React.useState(false);
 	React.useEffect(() => {
 		if (tab === "chat" && st.unread) update({ unread: 0 });
 	}, [tab, st.unread]);
@@ -780,6 +1018,9 @@ function RoomView() {
 				</span>
 				<button className="ts-primary" onClick={copyInvite}>
 					Inviter
+				</button>
+				<button className="ts-ghost ts-discord" onClick={() => setShowDiscord(true)} title="Partager sur Discord">
+					Discord
 				</button>
 				{isHost() && (
 					<button className="ts-ghost" onClick={() => setShowSettings(true)} title="Réglages de la salle">
@@ -814,6 +1055,7 @@ function RoomView() {
 				</div>
 			</div>
 			{showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
+			{showDiscord && <DiscordModal onClose={() => setShowDiscord(false)} />}
 		</div>
 	);
 }

@@ -11,6 +11,7 @@ import { TidalSyncPage } from "./Page";
 import { settings } from "./settings";
 import { state, update } from "./store";
 import { collectTracks } from "./sync";
+import { removeNotify, setNotifyOpener } from "./notify";
 
 export { unloads, errSignal } from "./index.safe";
 
@@ -19,6 +20,8 @@ new StyleTag("TidalSync", unloads, styles);
 // ---- Page TidalSync dans Tidal ----
 export const page = Page.register("TidalSync", unloads, <TidalSyncPage />);
 const openPage = () => page.open();
+setNotifyOpener(openPage);
+unloads.add(removeNotify);
 
 // Raccourci clavier Ctrl+Shift+Y (écouteur direct : marche sur toutes les versions de Luna)
 const onKey = (e: KeyboardEvent) => {

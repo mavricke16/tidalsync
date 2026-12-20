@@ -1,15 +1,15 @@
 import React from "react";
 
 // Petit store observable pour l'interface React.
-export type Item = { uid: string; id: string; title?: string | null; artist?: string | null; cover?: string | null; duration: number; addedBy?: string; addedById?: string; pinned?: boolean };
+export type Item = { uid: string; id: string; title?: string | null; artist?: string | null; cover?: string | null; duration: number; addedBy?: string; addedById?: string; pinned?: boolean; votes?: string[] };
 export type Member = { id: string; name: string; status: string; statusMsg?: string; follow?: boolean; rtt?: number | null; joinedAt?: number };
-export type RoomSettings = { control: "all" | "host"; add: "all" | "host"; queueMode: "normal" | "fair" };
+export type RoomSettings = { control: "all" | "host"; add: "all" | "host"; queueMode: "normal" | "fair"; radio?: boolean };
 export type Room = {
 	code: string; name: string; isPublic: boolean; locked: boolean; hostId: string; settings: RoomSettings; allowAll: boolean;
 	members: Member[]; queue: Item[]; current: number; ended: boolean;
 	playing: boolean; startedAt: number; pausedPos: number; skipVotes: number; skipNeeded: number; history: (Item & { t: number })[]; searchAvailable: boolean;
 };
-export type Chat = { system?: boolean; kind?: string; from?: string; fromId?: string; text: string; t: number };
+export type Chat = { cid?: number; system?: boolean; kind?: string; from?: string; fromId?: string; text: string; t: number; replyTo?: { cid: number; from: string; text: string } };
 export type Local = { trackId: string | null; playing: boolean; position: number; duration: number; title?: string; artist?: string };
 export type RoomSummary = { code: string; name: string; locked: boolean; members: number; names: string[]; playing: boolean; nowPlaying: null | { title?: string; artist?: string; cover?: string } };
 export type Reaction = { id: number; emoji: string; from: string; x: number; t: number };
@@ -23,6 +23,7 @@ export const state = {
 	rtt: null as number | null,
 	chat: [] as Chat[],
 	unread: 0,
+	replyTo: null as null | { cid: number; from: string; text: string },
 	local: null as Local | null,
 	sync: "idle",
 	syncMsg: "",
@@ -66,6 +67,14 @@ export const colorFor = (id = "") => {
 	for (const c of id) h = (h * 31 + c.charCodeAt(0)) >>> 0;
 	return PALETTE[h % PALETTE.length];
 };
+// Le message me mentionne-t-il (@pseudo) ?
+export const mentionsMe = (text: string) => {
+	const me = state.room?.members.find((m) => m.id === state.you)?.name;
+	if (!me) return false;
+	const esc = me.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	return new RegExp(`@${esc}(?![\\w-])`, "i").test(text);
+};
+
 export const initials = (name = "?") =>
 	name
 		.trim()

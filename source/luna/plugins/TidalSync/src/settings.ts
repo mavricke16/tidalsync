@@ -14,5 +14,8 @@ export const settings = await ReactiveStore.getPluginStorage("TidalSync", {
 	seekLatencyMs: 250,
 	showFloatingButton: true,
 	autoFollow: true,
+	discordWebhook: "",
+	discordAutoPost: false,
+	lastSnapshot: null as any,
 });
 if (!settings.serverUrl) settings.serverUrl = DEFAULT_SERVER;

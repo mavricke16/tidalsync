@@ -190,7 +190,7 @@
 .ts-msg-head span { color: var(--ts-muted); font-size: 11px; }
 .ts-msg-text { word-wrap: break-word; overflow-wrap: anywhere; }
 .ts-sys { text-align: center; color: var(--ts-muted); font-size: 12px; padding: 2px 0; }
-.ts-chat-input { padding: 10px; border-top: 1px solid var(--ts-line); }
+.ts-chat-input { padding: 10px; border-top: 1px solid var(--ts-line); position: relative; }
 
 /* Membres */
 .ts-member { display: flex; align-items: center; gap: 12px; padding: 8px; border-radius: 10px; }
@@ -221,6 +221,42 @@
 	.ts-np-cover-wrap { width: min(60vw, 280px); margin: 0 auto; }
 }
 @media (max-width: 760px) { .ts-lobby-grid { grid-template-columns: 1fr; } }
+
+/* Votes, coup de cœur, radio */
+.ts-root .ts-vote { font-size: 12px; padding: 2px 8px; background: transparent; border-color: transparent; color: var(--ts-muted); opacity: .5; display: inline-flex; gap: 4px; align-items: center; }
+.ts-track:hover .ts-vote, .ts-root .ts-vote.ts-voted, .ts-root .ts-vote:has(span) { opacity: 1; }
+.ts-root .ts-vote span { font-weight: 700; color: var(--ts-text); font-size: 11px; }
+.ts-root .ts-vote.ts-voted { background: color-mix(in srgb, var(--ts-accent) 18%, transparent); color: var(--ts-accent); }
+.ts-radio-dot { font-size: 14px; width: 20px; text-align: center; }
+.ts-np-titlerow { display: flex; align-items: flex-start; gap: 10px; }
+.ts-root .ts-like { flex: none; margin-top: 10px; font-size: 22px; line-height: 1; padding: 6px 10px; background: transparent; border-color: var(--ts-line); color: var(--ts-muted); }
+.ts-root .ts-like:hover:not(:disabled) { color: #ff6b9d; border-color: #ff6b9d; background: rgba(255,107,157,.08); }
+.ts-root .ts-like.ts-liked, .ts-root .ts-like.ts-liked:disabled { color: #ff6b9d; border-color: transparent; opacity: 1; cursor: default; }
+
+/* Chat : réponses, mentions */
+.ts-msg { position: relative; }
+.ts-root .ts-reply-btn { opacity: 0; align-self: center; padding: 2px 7px; }
+.ts-msg:hover .ts-reply-btn { opacity: 1; }
+.ts-quote { font-size: 12px; color: var(--ts-muted); border-left: 2px solid var(--ts-accent); padding: 1px 0 1px 8px; margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 260px; }
+.ts-quote b { color: var(--ts-text); font-weight: 600; }
+.ts-mention { color: var(--ts-accent); font-weight: 650; background: color-mix(in srgb, var(--ts-accent) 14%, transparent); border-radius: 4px; padding: 0 3px; }
+.ts-msg-mention .ts-bubble { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ts-accent) 55%, transparent); }
+.ts-replybar { display: flex; align-items: center; gap: 8px; padding: 6px 12px; font-size: 12px; color: var(--ts-muted); border-top: 1px solid var(--ts-line); background: rgba(255,255,255,.03); }
+.ts-replybar span { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ts-replybar b { color: var(--ts-text); }
+.ts-chat-input { position: relative; }
+.ts-suggest { position: absolute; bottom: 100%; left: 10px; right: 10px; background: #1d1d24; border: 1px solid var(--ts-line); border-radius: 12px; padding: 4px; display: flex; flex-direction: column; box-shadow: 0 -10px 30px rgba(0,0,0,.4); }
+.ts-root .ts-suggest button { display: flex; align-items: center; gap: 8px; justify-content: flex-start; background: transparent; border: none; border-radius: 8px; padding: 6px 8px; }
+.ts-root .ts-suggest button.ts-on { background: var(--ts-panel3); }
+.ts-root .ts-discord { border-color: rgba(88,101,242,.5); }
+.ts-root .ts-discord:hover:not(:disabled) { background: rgba(88,101,242,.18); }
+
+/* Notifications quand la page est fermée */
+#ts-notify { position: fixed; right: 18px; bottom: 156px; z-index: 9999; display: flex; flex-direction: column; gap: 8px; align-items: flex-end; pointer-events: none; }
+#ts-notify .ts-notif { pointer-events: auto; cursor: pointer; max-width: 320px; background: rgba(24,24,30,.96); border: 1px solid rgba(255,255,255,.1); border-radius: 12px; padding: 9px 13px; color: #f4f4f6; font-size: 13px; box-shadow: 0 10px 30px rgba(0,0,0,.45); display: flex; flex-direction: column; gap: 2px; animation: ts-pop .2s ease-out; transition: opacity .35s, transform .35s; backdrop-filter: blur(10px); }
+#ts-notify .ts-notif b { font-size: 12px; }
+#ts-notify .ts-notif span { overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+#ts-notify .ts-notif-out { opacity: 0; transform: translateX(20px); }
 
 /* Confirmation */
 .ts-confirm { width: min(380px, 92vw); text-align: center; padding: 26px 24px 20px; }
