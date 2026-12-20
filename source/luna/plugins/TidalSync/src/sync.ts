@@ -196,11 +196,18 @@ const QUEUE_ADDS: Record<string, (p: any) => "next" | "last" | null> = {
 	"playQueue/ADD_MEDIA_ITEMS_TO_QUEUE": (p) => (p?.options?.overwritePlayQueue || p?.options?.fromRemote ? null : p?.position === "next" ? "next" : p?.position === "last" ? "last" : null),
 };
 let lastQueueAdd = { key: "", t: 0 };
+// Morceaux que TidalSync a lui-même mis dans la file de Tidal : Tidal peut confirmer l'ajout un peu après,
+// il ne faut surtout pas le renvoyer à la salle (sinon doublons en boucle entre les membres).
+const selfQueued = new Map<string, number>();
+export const markSelfQueued = (id: string) => selfQueued.set(String(id), Date.now());
+const isSelfQueued = (id: string) => Date.now() - (selfQueued.get(String(id)) ?? 0) < 20000;
 function onQueueAdd(type: string, payload: any) {
 	if (selfFlag || !state.room || !settings.autoFollow) return;
 	const pos = QUEUE_ADDS[type]?.(payload);
-	const ids: string[] = (payload?.mediaItemIds ?? []).map(String).slice(0, 100);
+	const ids: string[] = (payload?.mediaItemIds ?? []).map(String).filter((id: string) => !isSelfQueued(id)).slice(0, 100);
 	if (!pos || !ids.length) return;
+	// Un ajout fait juste après une de nos commandes est un écho de Tidal, pas un geste de l'utilisateur
+	if (Date.now() - lastSelfQueueAt < 2500) return;
 	// La même action peut passer par deux étapes dans Tidal : on ne l'envoie qu'une fois
 	const key = pos + ids.join(",");
 	if (key === lastQueueAdd.key && Date.now() - lastQueueAdd.t < 3000) return;
@@ -223,6 +230,7 @@ for (const type of Object.keys(QUEUE_ADDS)) {
 // ---- Préparer le prochain morceau de la salle dans la file de Tidal ----
 // Ainsi, en fin de morceau, Tidal enchaîne tout seul sur le bon titre (pas de morceau parasite).
 let preparedKey = "";
+let lastSelfQueueAt = 0;
 function localNextId(): string | null {
 	try {
 		const pq: any = (redux.store.getState() as any).playQueue;
@@ -232,14 +240,36 @@ function localNextId(): string | null {
 		return null;
 	}
 }
+function localUpcomingIndex(id: string, n = 10): number {
+	try {
+		const pq: any = (redux.store.getState() as any).playQueue;
+		const i = pq?.currentIndex ?? -1;
+		const els = pq?.elements ?? [];
+		for (let k = i + 1; k < Math.min(els.length, i + 1 + n); k++) if (String(els[k].mediaItemId) === String(id)) return k;
+	} catch {}
+	return -1;
+}
+function inLocalUpcoming(id: string, n = 5): boolean {
+	try {
+		const pq: any = (redux.store.getState() as any).playQueue;
+		const i = pq?.currentIndex ?? -1;
+		return (pq?.elements ?? []).slice(i + 1, i + 1 + n).some((el: any) => String(el.mediaItemId) === id);
+	} catch {
+		return false;
+	}
+}
 function prepareNext(currentUid: string, nextId: string, nextUid: string) {
 	const key = currentUid + ">" + nextUid;
 	if (preparedKey === key) return;
-	if (localNextId() === nextId) {
+	// Jamais plus d'une insertion toutes les 4 s, et jamais un morceau déjà prévu juste après dans Tidal
+	if (Date.now() - lastSelfQueueAt < 4000) return;
+	if (localNextId() === nextId || inLocalUpcoming(nextId)) {
 		preparedKey = key;
 		return;
 	}
 	preparedKey = key;
+	markSelfQueued(nextId);
+	lastSelfQueueAt = Date.now();
 	self(() => {
 		const ps: any = PlayState;
 		if (typeof ps.playNext === "function") ps.playNext([asItemId(nextId)]);
@@ -367,6 +397,18 @@ async function tick() {
 				try {
 					mi = await MediaItem.fromId(item.id);
 				} catch {}
+				markSelfQueued(item.id);
+				lastSelfQueueAt = Date.now();
+				// Si le morceau est déjà prévu dans la file de Tidal, on saute dessus au lieu de l'ajouter
+				// une fois de plus (sinon la file d'attente de Tidal se remplit de doublons).
+				const at = localUpcomingIndex(item.id);
+				if (at >= 0) {
+					self(() => {
+						(redux.actions as any)["playQueue/MOVE_TO"](at);
+						PlayState.play();
+					});
+					return;
+				}
 				if (mi) self(() => mi!.play());
 				// Repli : on laisse Tidal charger le morceau lui-même (utile pour les morceaux importés avec Upload)
 				else self(() => (redux.actions as any)["playQueue/ADD_NOW"]({ context: { type: "UNKNOWN" }, mediaItemIds: [asItemId(item.id)], fromIndex: 0 }));

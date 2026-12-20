@@ -149,7 +149,7 @@ function makeItem(t, member, pinned = false) {
     uid: randomUUID().slice(0, 8), id: String(t.id),
     title: clean(t.title, 200) || null, artist: clean(t.artist, 200) || null,
     cover: typeof t.cover === 'string' && /^https:\/\//.test(t.cover) ? t.cover : null,
-    duration: Number(t.duration) > 0 ? Number(t.duration) : 0, addedBy: member.name, addedById: member.id, pinned, votes: [],
+    duration: Number(t.duration) > 0 ? Number(t.duration) : 0, addedBy: member.name, addedById: member.id, pinned, votes: [], addedAt: now(),
     ...(t.upload ? { upload: true } : {}),
   };
 }
@@ -271,6 +271,12 @@ async function handle(ws, member, roomRef, msg) {
       try { tracks = await resolveTracks(parseTrackRef(msg.url), msg.track, msg.tracks); }
       catch (e) { return send(ws, { type: 'error', msg: e.message }); }
       if (!tracks.length) return send(ws, { type: 'error', msg: 'Lien Tidal non reconnu. Exemple : https://tidal.com/browse/track/12345678' });
+      // Anti-doublons : un morceau déjà dans la suite de la file depuis moins de 20 s n'est pas rajouté
+      if (type !== 'playNow') {
+        const recent = new Set(r.queue.filter((q) => now() - (q.addedAt || 0) < 20000).map((q) => q.id));
+        tracks = tracks.filter((t) => !recent.has(String(t.id)));
+        if (!tracks.length) return;
+      }
       const by = msg.radio ? { name: 'Radio 📻', id: 'radio' } : member;
       const items = tracks.slice(0, 500).map((t) => makeItem(t, by, type !== 'add'));
       if (r.queue.length + items.length > 2000) return send(ws, { type: 'error', msg: 'La file est pleine.' });
