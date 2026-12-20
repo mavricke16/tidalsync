@@ -21,6 +21,8 @@ const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 const now = () => Date.now();
 const clean = (s, max) => String(s ?? '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, max);
+// Identifiant de morceau : numérique pour le catalogue, peut contenir des lettres pour les morceaux importés (Upload)
+const idOk = (x) => /^[A-Za-z0-9_-]{1,64}$/.test(String(x ?? ''));
 const normCode = (s) => clean(s, 32).toUpperCase().replace(/[^A-Z0-9_-]/g, '');
 
 function parseTrackRef(input) {
@@ -148,12 +150,13 @@ function makeItem(t, member, pinned = false) {
     title: clean(t.title, 200) || null, artist: clean(t.artist, 200) || null,
     cover: typeof t.cover === 'string' && /^https:\/\//.test(t.cover) ? t.cover : null,
     duration: Number(t.duration) > 0 ? Number(t.duration) : 0, addedBy: member.name, addedById: member.id, pinned, votes: [],
+    ...(t.upload ? { upload: true } : {}),
   };
 }
 
 async function resolveTracks(ref, explicit, given) {
-  if (Array.isArray(given)) return given.filter((t) => t && /^\d+$/.test(String(t.id))).slice(0, 500);
-  if (explicit?.id && /^\d+$/.test(String(explicit.id))) return [explicit];
+  if (Array.isArray(given)) return given.filter((t) => t && idOk(t.id)).slice(0, 500);
+  if (explicit?.id && idOk(explicit.id)) return [explicit];
   if (!ref) return [];
   if (ref.type === 'track') {
     const meta = tidalApi.enabled ? await tidalApi.track(ref.id).catch(() => null) : null;
@@ -173,7 +176,7 @@ function restoreRoom(code, snap, password) {
     control: st.control === 'host' ? 'host' : 'all', add: st.add === 'host' ? 'host' : 'all',
     queueMode: st.queueMode === 'fair' ? 'fair' : 'normal', radio: !!st.radio,
   };
-  room.queue = (Array.isArray(snap.queue) ? snap.queue : []).slice(0, 2000).filter((t) => t && /^\d+$/.test(String(t.id))).map((t) => ({
+  room.queue = (Array.isArray(snap.queue) ? snap.queue : []).slice(0, 2000).filter((t) => t && idOk(t.id)).map((t) => ({
     ...makeItem(t, { name: clean(t.addedBy, 24) || '?', id: clean(t.addedById, 16) }, !!t.pinned), uid: clean(t.uid, 16) || randomUUID().slice(0, 8), votes: [],
   }));
   room.current = Math.max(-1, Math.min(room.queue.length - 1, Number(snap.current) | 0));
@@ -246,6 +249,7 @@ async function handle(ws, member, roomRef, msg) {
         if (!it.title && msg.title) it.title = clean(msg.title, 200);
         if (!it.artist && msg.artist) it.artist = clean(msg.artist, 200);
         if (!it.cover && typeof msg.cover === 'string' && /^https:\/\//.test(msg.cover)) it.cover = msg.cover;
+        if (msg.upload) it.upload = true;
         if (Number(msg.duration) > 0 && Math.abs(it.duration - msg.duration) > 1500) it.duration = Number(msg.duration);
       }
       return pushState(r);
@@ -283,7 +287,7 @@ async function handle(ws, member, roomRef, msg) {
           const upcoming = r.queue.slice(r.current + 1).filter((q) => !q.ctx);
           r.queue = keep.concat(upcoming);
           const ctx = randomUUID().slice(0, 6);
-          const rest = msg.rest.filter((t) => t && /^\d+$/.test(String(t.id))).slice(0, 100).map((t) => ({ ...makeItem(t, member, true), ctx }));
+          const rest = msg.rest.filter((t) => t && idOk(t.id)).slice(0, 100).map((t) => ({ ...makeItem(t, member, true), ctx }));
           for (const it of items) it.ctx = ctx;
           items.push(...rest);
         }

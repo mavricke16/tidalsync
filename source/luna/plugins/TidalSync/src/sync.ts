@@ -5,6 +5,9 @@ import { trace, unloads } from "./index.safe";
 import { settings } from "./settings";
 import { canAdd, canControl, currentItem, expectedPos, state, toast, update, type Local } from "./store";
 
+// Identifiant tel que Tidal l'attend : nombre pour le catalogue, texte sinon (morceaux importés avec Upload)
+export const asItemId = (id: string): any => (/^\d+$/.test(id) ? Number(id) : id);
+
 // ---- Lecture de l'état de Tidal ----
 // Position en secondes : lecteur en direct si dispo (Luna récent), sinon état Redux extrapolé.
 function livePosition(): number {
@@ -43,6 +46,7 @@ export async function trackInfo(mediaItem: MediaItem) {
 		artist: t.artists?.map((a: any) => a.name).join(", ") || t.artist?.name,
 		duration: (mediaItem.duration ?? 0) * 1000,
 		cover,
+		...(t.upload ? { upload: true } : {}),
 	};
 }
 
@@ -238,8 +242,8 @@ function prepareNext(currentUid: string, nextId: string, nextUid: string) {
 	preparedKey = key;
 	self(() => {
 		const ps: any = PlayState;
-		if (typeof ps.playNext === "function") ps.playNext([Number(nextId)]);
-		else (redux.actions as any)["playQueue/ADD_NEXT"]({ mediaItemIds: [Number(nextId)], context: { type: "UNKNOWN" } });
+		if (typeof ps.playNext === "function") ps.playNext([asItemId(nextId)]);
+		else (redux.actions as any)["playQueue/ADD_NEXT"]({ mediaItemIds: [asItemId(nextId)], context: { type: "UNKNOWN" } });
 	}, false);
 }
 
@@ -250,6 +254,7 @@ const reported = new Set<string>();
 let lastStatus = "";
 let busy = false;
 let forceResync = false;
+const playTries = new Map<string, number>();
 let lastLocalTrack: string | null = null;
 let trackChangedAt = 0;
 
@@ -356,9 +361,21 @@ async function tick() {
 			if (nextItem?.id === local.trackId && r.playing && dur > 0 && exp > dur - 6000) return report("syncing", "Morceau suivant…");
 			report("syncing", "Changement de morceau…");
 			return act("play", 4000, async () => {
-				const mi = await MediaItem.fromId(item.id);
-				if (!mi) return toast("Ce morceau n'est pas disponible dans ton Tidal.");
-				self(() => mi.play());
+				const tries = (playTries.get(item.uid) ?? 0) + 1;
+				playTries.set(item.uid, tries);
+				let mi: MediaItem | undefined;
+				try {
+					mi = await MediaItem.fromId(item.id);
+				} catch {}
+				if (mi) self(() => mi!.play());
+				// Repli : on laisse Tidal charger le morceau lui-même (utile pour les morceaux importés avec Upload)
+				else self(() => (redux.actions as any)["playQueue/ADD_NOW"]({ context: { type: "UNKNOWN" }, mediaItemIds: [asItemId(item.id)], fromIndex: 0 }));
+				if (tries === 3)
+					toast(
+						item.upload
+							? `« ${item.title ?? "Ce morceau"} » est un morceau importé (Upload) qui n'est pas accessible avec ton compte. Demande à ${item.addedBy ?? "la personne qui l'a ajouté"} de le partager avec toi.`
+							: `« ${item.title ?? "Ce morceau"} » n'est pas disponible avec ton compte Tidal.`,
+					);
 			});
 		}
 		const ending = r.playing && dur > 0 && exp > dur - 1500;

@@ -118,6 +118,7 @@
 .ts-acts { display: flex; opacity: 0; transition: opacity .12s; }
 .ts-track:hover .ts-acts, .ts-acts-visible { opacity: 1; }
 .ts-tag { font-size: 10px; text-transform: uppercase; letter-spacing: .06em; background: var(--ts-panel3); color: var(--ts-muted); padding: 1px 6px; border-radius: 6px; margin-left: 4px; vertical-align: 1px; }
+.ts-tag-upload { background: rgba(124,156,255,.18); color: #a9bcff; }
 .ts-section { font-size: 11px; text-transform: uppercase; letter-spacing: .09em; color: var(--ts-muted); font-weight: 650; margin: 14px 8px 6px; }
 
 /* ---- Salle ---- */

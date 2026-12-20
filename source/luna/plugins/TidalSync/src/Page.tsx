@@ -391,7 +391,10 @@ function NowPlaying() {
 				<Reactions />
 			</div>
 			<div className="ts-np-right">
-				<div className="ts-np-label">{r.playing ? "En lecture" : it ? "En pause" : ""}</div>
+				<div className="ts-np-label">
+					{r.playing ? "En lecture" : it ? "En pause" : ""}
+					{it?.upload && <span className="ts-tag ts-tag-upload">upload</span>}
+				</div>
 				<div className="ts-np-titlerow">
 					<div className="ts-np-title">{it ? it.title || `Morceau ${it.id}` : r.ended ? "File terminée" : "Rien en cours"}</div>
 					{it && <LikeButton trackId={it.id} />}
@@ -487,7 +490,8 @@ function QueueRow({ q, i }: { q: Item; i: number }) {
 			<Thumb src={q.cover} size={40} playing={current && r.playing} />
 			<div className="ts-meta">
 				<div className="ts-t1">
-					{q.title || `Morceau ${q.id}`} {q.pinned && r.settings.queueMode === "fair" && <span className="ts-tag">juste après</span>}
+					{q.title || `Morceau ${q.id}`} {q.upload && <span className="ts-tag ts-tag-upload" title="Morceau importé avec Tidal Upload">upload</span>}{" "}
+					{q.pinned && r.settings.queueMode === "fair" && <span className="ts-tag">juste après</span>}
 				</div>
 				<div className="ts-t2">{q.artist || "…"}</div>
 			</div>

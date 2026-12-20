@@ -1,7 +1,7 @@
 import React from "react";
 
 // Petit store observable pour l'interface React.
-export type Item = { uid: string; id: string; title?: string | null; artist?: string | null; cover?: string | null; duration: number; addedBy?: string; addedById?: string; pinned?: boolean; votes?: string[] };
+export type Item = { uid: string; id: string; title?: string | null; artist?: string | null; cover?: string | null; duration: number; addedBy?: string; addedById?: string; pinned?: boolean; votes?: string[]; upload?: boolean };
 export type Member = { id: string; name: string; status: string; statusMsg?: string; follow?: boolean; rtt?: number | null; joinedAt?: number };
 export type RoomSettings = { control: "all" | "host"; add: "all" | "host"; queueMode: "normal" | "fair"; radio?: boolean };
 export type Room = {
