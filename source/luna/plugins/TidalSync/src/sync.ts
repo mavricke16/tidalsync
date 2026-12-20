@@ -325,7 +325,7 @@ function onQueueAdd(type: string, payload: any) {
 	const pos = QUEUE_ADDS[type]?.(payload);
 	const ids: string[] = (payload?.mediaItemIds ?? []).map(String).slice(0, 100);
 	if (!pos || !ids.length) return;
-	const key = pos + ids.join(",");
+	const key = ids.join(",");
 	if (key === lastQueueAdd.key && Date.now() - lastQueueAdd.t < 3000) return;
 	lastQueueAdd = { key, t: Date.now() };
 	log(`ajout dans Tidal: ${pos} ${ids.join(",")}`);
@@ -362,7 +362,11 @@ async function loadItem(item: { uid: string; id: string; title?: string | null; 
 		const q = pq();
 		const repeat = q.repeatMode;
 		// Tidal confirme le chargement par une transition vers l'élément ajouté
-		const confirmed = nextAction<any>("playbackControls/MEDIA_PRODUCT_TRANSITION", LOAD_TIMEOUT, (p) => !!p?.mediaProduct?.referenceId && p.mediaProduct.referenceId === currentEl()?.uid);
+		const before = new Set<string>((pq().elements ?? []).map((e: any) => e?.uid));
+		const confirmed = nextAction<any>("playbackControls/MEDIA_PRODUCT_TRANSITION", LOAD_TIMEOUT, (p) => {
+			const ref = p?.mediaProduct?.referenceId;
+			return !!ref && (owned.get(ref)?.roomUid === item.uid || ref === currentEl()?.uid);
+		});
 		self(() => {
 			// File vidée puis morceau ajouté : Tidal le charge sans le lancer (comme DesktopConnect)
 			A()["playQueue/CLEAR_QUEUE"]();
@@ -370,8 +374,16 @@ async function loadItem(item: { uid: string; id: string; title?: string | null; 
 			if (repeat !== undefined && repeat !== One) A()["playQueue/SET_REPEAT_MODE"](repeat);
 			A()["playQueue/ADD_NEXT"]({ context: { type: "UNKNOWN" }, mediaItemIds: [id] });
 		});
-		const added = currentEl()?.uid;
+		// Notre élément : le nouveau de la file qui porte ce morceau
+		const els: any[] = pq().elements ?? [];
+		const ourIdx = els.findIndex((e: any) => e && !before.has(e.uid) && String(e.mediaItemId) === String(item.id));
+		const added: string | undefined = els[ourIdx]?.uid;
 		if (added) owned.set(added, { roomUid: item.uid, roomId: item.id });
+		// Tidal a gardé l'ancien morceau en cours (file pas vraiment vidée) : on passe sur le nôtre
+		if (ourIdx >= 0 && ourIdx !== (pq().currentIndex ?? -1)) {
+			log(`file pas vidée par Tidal, passage sur l'élément ${ourIdx}`);
+			self(() => A()["playQueue/MOVE_TO"](ourIdx));
+		}
 		prepared = null;
 		const t = await confirmed;
 		const el = currentEl();
@@ -400,7 +412,7 @@ async function loadItem(item: { uid: string; id: string; title?: string | null; 
 				if (!s && !PlayState.playing) log("lecture pas confirmée");
 				await seekTo(true);
 			} else {
-				await seekTo(false);
+				// En pause, Tidal refuse de sauter dans un morceau pas encore démarré : la position sera recalée à la reprise
 				self(() => PlayState.pause());
 			}
 		}
@@ -542,7 +554,7 @@ async function tick() {
 					deniedToastAt = Date.now();
 					toast("L'hôte contrôle la lecture : ton changement est annulé.");
 				}
-			} else if (settings.autoFollow || state.follow) {
+			} else if (settings.autoFollow) {
 				if (ago("fTrack") > 2500) {
 					last.fTrack = Date.now();
 					const nextItem = r.queue[r.current + 1];
@@ -573,11 +585,11 @@ async function tick() {
 		if (isMine) checkGesture(local, r.playing, exp);
 		else pendingGesture = null;
 		// Un geste est en cours de vérification : on ne corrige rien pendant ce temps (sinon on l'annulerait)
-		if (pendingGesture && !state.follow) return;
+		if (pendingGesture) return;
 		const gestureFresh = userIntentAt > lastSelfAt && Date.now() - userIntentAt < 6000;
 
 		// ---- Lecture / pause / avance faites dans Tidal (ou mode DJ) ----
-		const leading = control && isMine && (state.follow || (settings.autoFollow && gestureFresh));
+		const leading = control && isMine && settings.autoFollow && gestureFresh;
 		if (gestureFresh && !control && Date.now() - deniedToastAt > 8000 && Date.now() - userIntentAt < 1500) {
 			deniedToastAt = Date.now();
 			toast("L'hôte contrôle la lecture : ton changement est annulé.");
@@ -593,7 +605,7 @@ async function tick() {
 			}
 			if (userIntentAt && Date.now() - userIntentAt > 1500 && local.playing === r.playing && Math.abs(local.position - exp) < 2000) userIntentAt = 0;
 			prepareNext(r.queue[r.current + 1]);
-			return report("synced", state.follow ? "Ton Tidal pilote la salle" : "Ton changement est envoyé à la salle");
+			return report("synced", "Ton changement est envoyé à la salle");
 		}
 
 		// ---- Suivre la salle ----
@@ -626,6 +638,7 @@ async function tick() {
 		}
 		prepareNext(r.queue[r.current + 1]);
 		const drift = local.position - exp;
+		if (!r.playing && local.position < 500) return report("synced", "En pause");
 		const tolerance = Date.now() - trackChangedAt < 4000 ? 2000 : 900;
 		if (Math.abs(drift) > tolerance && (!dur || exp < dur - 2500)) {
 			report("syncing", `Recalage (${(drift / 1000).toFixed(1)} s)`);

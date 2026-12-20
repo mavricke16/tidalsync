@@ -837,10 +837,6 @@ function MembersTab() {
 					<input type="checkbox" checked={auto} disabled={!ctrl} onChange={(e) => setAuto((settings.autoFollow = e.target.checked))} />
 					<span>Mes changements dans Tidal sont suivis par la salle</span>
 				</label>
-				<label className="ts-switch" title="Tout ce que tu fais dans Tidal est envoyé à la salle, en permanence">
-					<input type="checkbox" checked={st.follow} disabled={!ctrl} onChange={(e) => update({ follow: e.target.checked })} />
-					<span>Mode DJ : mon Tidal mène la salle en permanence</span>
-				</label>
 				<div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
 					<button className="ts-ghost" onClick={resync}>
 						{I.sync} Me resynchroniser
