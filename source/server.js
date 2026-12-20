@@ -276,12 +276,25 @@ async function handle(ws, member, roomRef, msg) {
         if (wasIdle) startItem(r, r.queue.length - items.length);
         reorderFair(r);
       } else {
+        if (type === 'playNow' && Array.isArray(msg.rest)) {
+          // Lancement d'une playlist/album dans Tidal : la suite de la playlist remplace
+          // ce qui restait de la playlist précédente (les morceaux ajoutés à la main restent).
+          const keep = r.queue.slice(0, r.current + 1);
+          const upcoming = r.queue.slice(r.current + 1).filter((q) => !q.ctx);
+          r.queue = keep.concat(upcoming);
+          const ctx = randomUUID().slice(0, 6);
+          const rest = msg.rest.filter((t) => t && /^\d+$/.test(String(t.id))).slice(0, 100).map((t) => ({ ...makeItem(t, member, true), ctx }));
+          for (const it of items) it.ctx = ctx;
+          items.push(...rest);
+        }
         const at = r.ended ? r.queue.length : r.current + 1;
         r.queue.splice(at, 0, ...items);
         if (type === 'playNow') startItem(r, at, Number(msg.pos) > 0 ? Number(msg.pos) : 0, msg.playing !== false);
         else if (r.current === -1 || r.ended) startItem(r, at);
       }
       if (msg.radio) sysChat(r, `Radio : ${items.length} morceau${items.length > 1 ? 'x' : ''} similaire${items.length > 1 ? 's' : ''} ajouté${items.length > 1 ? 's' : ''}`, 'radio');
+      else if (type === 'playNow' && Array.isArray(msg.rest) && msg.rest.length) sysChat(r, `${member.name} a lancé ${msg.source ? '« ' + clean(msg.source, 60) + ' »' : 'une playlist'} (${items.length} morceaux)`, 'add');
+      else if (type === 'playNow') sysChat(r, `${member.name} a lancé ${items[0].title || 'un morceau'}`, 'add');
       else sysChat(r, `${member.name} a ajouté ${items.length > 1 ? items.length + ' morceaux' : (items[0].title || 'un morceau')}`, 'add');
       return pushState(r);
     }
@@ -452,9 +465,9 @@ setInterval(() => {
   for (const [code, r] of rooms) {
     if (!r.members.size && r.emptySince && now() - r.emptySince > 30 * 60 * 1000) { rooms.delete(code); continue; }
     const it = currentItem(r);
-    if (r.playing && it?.duration > 0 && position(r) >= it.duration + 1200) { next(r); pushState(r); }
+    if (r.playing && it?.duration > 0 && position(r) >= it.duration + 400) { next(r); pushState(r); }
   }
-}, 500);
+}, 250);
 
 // Le serveur distribue aussi le plugin TidaLuna : https://ton-serveur/luna/store.json
 const LUNA_FILES = globalThis.__TS_LUNA || loadLunaFiles();

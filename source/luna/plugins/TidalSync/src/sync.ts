@@ -123,19 +123,62 @@ const USER_ACTIONS = [
 	"playbackControls/SKIP_PREVIOUS",
 	"playbackControls/START_AT",
 ];
-function onUserAction() {
+// Actions que Tidal fait aussi tout seul en fin de morceau (enchaînement) : ignorées dans les 3 dernières secondes
+const AUTO_AT_END = new Set(["playQueue/MOVE_NEXT", "playbackControls/PLAY"]);
+function onUserAction(type: string) {
 	if (selfFlag || Date.now() - lastSelfAt < 900) return;
-	// Fin naturelle d'un morceau : Tidal enchaîne tout seul, ce n'est pas une action de l'utilisateur
-	const l = readLocal();
-	if (l.duration > 0 && l.position > l.duration - 3000) return;
+	if (AUTO_AT_END.has(type)) {
+		const l = readLocal();
+		if (l.duration > 0 && l.position > l.duration - 3000) return;
+	}
 	userIntentAt = Date.now();
 }
 for (const type of USER_ACTIONS) {
 	try {
-		redux.intercept(type as any, unloads, onUserAction);
+		redux.intercept(type as any, unloads, () => onUserAction(type));
 	} catch (e) {
 		trace.err.withContext("intercept " + type)(e);
 	}
+}
+
+// ---- Suite de la playlist / de l'album lancé dans Tidal ----
+// Quand on lance une playlist dans Tidal, sa file contient la suite ; on l'envoie à la salle
+// pour qu'elle enchaîne les mêmes morceaux. Les morceaux insérés par TidalSync ont un contexte « UNKNOWN ».
+function localContinuation(trackId: string) {
+	try {
+		const pq: any = (redux.store.getState() as any).playQueue;
+		const els: any[] = pq?.elements ?? [];
+		const i = pq?.currentIndex ?? -1;
+		if (i < 0 || String(els[i]?.mediaItemId) !== trackId) return { ids: [] as string[], source: "" };
+		if (els[i]?.context?.type === "UNKNOWN") return { ids: [], source: "" };
+		const ids: string[] = [];
+		for (const el of els.slice(i + 1)) {
+			if (el?.context?.type === "UNKNOWN") break;
+			ids.push(String(el.mediaItemId));
+			if (ids.length >= 60) break;
+		}
+		return { ids, source: String(pq.sourceName || pq.sourceTrackListName || "") };
+	} catch {
+		return { ids: [] as string[], source: "" };
+	}
+}
+
+async function infosFor(ids: string[]) {
+	const out: any[] = new Array(ids.length);
+	let next = 0;
+	const worker = async () => {
+		while (next < ids.length) {
+			const k = next++;
+			try {
+				const mi = await MediaItem.fromId(ids[k]);
+				out[k] = mi && mi.contentType === "track" ? await trackInfo(mi) : null;
+			} catch {
+				out[k] = { id: ids[k] };
+			}
+		}
+	};
+	await Promise.all([worker(), worker(), worker(), worker()]);
+	return out.filter(Boolean);
 }
 
 // ---- Boucle de synchro ----
@@ -145,6 +188,8 @@ const reported = new Set<string>();
 let lastStatus = "";
 let busy = false;
 let forceResync = false;
+let lastLocalTrack: string | null = null;
+let trackChangedAt = 0;
 
 // Bouton « Me resynchroniser » : relance le morceau de la salle et se recale tout de suite
 export function resync() {
@@ -180,6 +225,10 @@ async function tick() {
 	try {
 		const local = readLocal();
 		update({ local });
+		if (local.trackId !== lastLocalTrack) {
+			lastLocalTrack = local.trackId;
+			trackChangedAt = Date.now();
+		}
 		const r = state.room;
 		if (!r) return void (lastStatus = "");
 		const item = currentItem();
@@ -211,7 +260,9 @@ async function tick() {
 					else {
 						const mi = await MediaItem.fromId(local.trackId);
 						const info = mi ? await trackInfo(mi) : { id: local.trackId };
-						send({ type: "playNow", track: info, pos: local.position, playing: local.playing });
+						const cont = localContinuation(local.trackId);
+						const rest = cont.ids.length ? await infosFor(cont.ids) : undefined;
+						send({ type: "playNow", track: info, pos: readLocal().position, playing: local.playing, ...(rest ? { rest, source: cont.source } : {}) });
 					}
 				}
 			} else if (item) {
@@ -234,6 +285,11 @@ async function tick() {
 		const exp = expectedPos();
 		const dur = item.duration || local.duration;
 		if (local.trackId !== item.id) {
+			// Fin de morceau : Tidal enchaîne un peu avant la salle. On ne revient pas en arrière
+			// sur le morceau qui se termine, on attend que la salle passe au suivant.
+			const nextItem = r.queue[r.current + 1];
+			if (r.playing && dur > 0 && exp > dur - 3000 && exp < dur + 4000) return report("syncing", "Morceau suivant…");
+			if (nextItem?.id === local.trackId && r.playing && dur > 0 && exp > dur - 6000) return report("syncing", "Morceau suivant…");
 			report("syncing", "Changement de morceau…");
 			return act("play", 4000, async () => {
 				const mi = await MediaItem.fromId(item.id);
@@ -252,7 +308,8 @@ async function tick() {
 			report("syncing", "Resynchronisation…");
 			return act("seek", 0, () => self(() => PlayState.seek((exp + (r.playing ? settings.seekLatencyMs : 0)) / 1000)));
 		}
-		if (Math.abs(drift) > 800 && (!dur || exp < dur - 2500)) {
+		const tolerance = Date.now() - trackChangedAt < 3000 ? 2000 : 800;
+		if (Math.abs(drift) > tolerance && (!dur || exp < dur - 2500)) {
 			report("syncing", `Recalage (${(drift / 1000).toFixed(1)} s)`);
 			return act("seek", 2000, () => self(() => PlayState.seek((exp + (r.playing ? settings.seekLatencyMs : 0)) / 1000)));
 		}
