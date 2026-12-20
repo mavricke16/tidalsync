@@ -1,0 +1,7 @@
+{
+  "name": "tidalsync-serveur",
+  "version": "1.0.0",
+  "description": "Serveur TidalSync (synchro + distribution du plugin TidaLuna)",
+  "scripts": { "start": "node server.cjs" },
+  "engines": { "node": ">=20" }
+}
