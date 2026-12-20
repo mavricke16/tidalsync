@@ -247,14 +247,30 @@ const CONTROL_ACTIONS = [
 	"playbackControls/SEEK_BACKWARDS",
 	"playbackControls/SEEK_FORWARDS",
 ];
+// Tidal (et RealMax) envoient eux-mêmes des « pause » / « lecture » / « saut » autour d'un changement de morceau.
+// Un geste n'est donc retenu qu'après 0,7 s, s'il n'y a pas eu de changement de morceau autour, et si l'état a vraiment changé.
+let pendingGesture: { type: string; at: number; payload: any } | null = null;
+let lastTransitionAt = 0;
 function onControlAction(type: string, payload: any) {
 	if (selfFlag || quiet()) return;
 	if (type !== "playbackControls/SEEK" && Date.now() - lastSelfAt < 900) return;
 	// Tidal se met en pause / relance tout seul en fin de morceau
 	const l = readLocal();
 	if (l.duration > 0 && l.position > l.duration - 2500) return;
+	pendingGesture = { type, at: Date.now(), payload };
+}
+function checkGesture(local: Local, roomPlaying: boolean, exp: number) {
+	const g = pendingGesture;
+	if (!g || Date.now() - g.at < 700) return;
+	pendingGesture = null;
+	const kind = g.type.split("/")[1];
+	if (lastTransitionAt > g.at - 1500) return log(`ignoré: ${kind} (changement de morceau en même temps)`);
+	if (quiet()) return log(`ignoré: ${kind} (chargement en cours)`);
+	const seekish = kind.startsWith("SEEK");
+	const real = seekish ? Math.abs(local.position - exp) > 2000 : local.playing !== roomPlaying;
+	if (!real) return log(`ignoré: ${kind} (rien n'a changé)`);
 	userIntentAt = Date.now();
-	log(`geste: ${type.split("/")[1]}${payload !== undefined ? " " + JSON.stringify(payload) : ""}`);
+	log(`geste: ${kind}${g.payload !== undefined ? " " + JSON.stringify(g.payload) : ""}`);
 }
 for (const type of CONTROL_ACTIONS) {
 	try {
@@ -273,6 +289,7 @@ function onTransition(p: any) {
 	const ref: string | undefined = p?.mediaProduct?.referenceId;
 	const productId = p?.mediaProduct?.productId != null ? String(p.mediaProduct.productId) : "";
 	const mine = ref ? owned.get(ref) : undefined;
+	lastTransitionAt = Date.now();
 	log(`transition ${productId} ${mine ? "(à nous: " + mine.roomId + ")" : "(Tidal)"}${loading ? " pendant chargement" : ""}`);
 	if (loading) return; // le chargeur s'en occupe
 	if (mine) {
@@ -457,6 +474,7 @@ export function resync() {
 	reported.clear();
 	failures.clear();
 	userIntentAt = 0;
+	pendingGesture = null;
 	trackIntent = null;
 	loaded = null;
 	prepared = null;
@@ -513,7 +531,6 @@ async function tick() {
 
 		const control = canControl();
 		const intentFresh = trackIntent && Date.now() - trackIntent.at < 8000 ? trackIntent : null;
-		const gestureFresh = userIntentAt > lastSelfAt && Date.now() - userIntentAt < 6000;
 
 		// ---- La personne a changé de morceau dans Tidal ----
 		if (intentFresh) {
@@ -553,6 +570,11 @@ async function tick() {
 		const exp = expectedPos();
 		const dur = item.duration || local.duration;
 		const isMine = matches(item, local);
+		if (isMine) checkGesture(local, r.playing, exp);
+		else pendingGesture = null;
+		// Un geste est en cours de vérification : on ne corrige rien pendant ce temps (sinon on l'annulerait)
+		if (pendingGesture && !state.follow) return;
+		const gestureFresh = userIntentAt > lastSelfAt && Date.now() - userIntentAt < 6000;
 
 		// ---- Lecture / pause / avance faites dans Tidal (ou mode DJ) ----
 		const leading = control && isMine && (state.follow || (settings.autoFollow && gestureFresh));
