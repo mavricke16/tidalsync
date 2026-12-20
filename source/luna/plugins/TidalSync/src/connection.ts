@@ -6,6 +6,7 @@ import { postNowPlaying } from "./discord";
 import { domNotify, pageOpen } from "./notify";
 import { colorFor, currentItem, mentionsMe, serverNow, state, toast, update, updateLobby } from "./store";
 import { trackRadio } from "./tidalActions";
+import { getJournal, readLocal } from "./sync";
 
 // Connexion au serveur TidalSync (wss://, ou ws://localhost pour tester sur le même PC).
 // La page Tidal est en https : Chromium y interdit ws:// vers une autre machine.
@@ -150,6 +151,10 @@ function onMessage(m: any) {
 			update({ reactions: [...state.reactions.filter((x) => Date.now() - x.t < 3000), r] });
 			return;
 		}
+		case "reportSaved":
+			update({ reportId: String(m.id || "") });
+			toast(`Rapport envoyé · code ${m.id}`, "info");
+			return;
 		case "rooms":
 			return updateLobby({ rooms: m.rooms || [] });
 		case "searchResults":
@@ -298,3 +303,13 @@ unloads.add(() => {
 	target = null;
 	close();
 });
+
+// Rapport de bug : journal du plugin + état local, envoyé au serveur qui le garde sous un code
+export function sendReport() {
+	const l = readLocal();
+	const q: any = (redux.store.getState() as any).playQueue ?? {};
+	const els = (q.elements ?? []).slice(0, 12).map((e: any, i: number) => `${i === q.currentIndex ? ">" : ""}${e.mediaItemId}${e.context?.type === "UNKNOWN" ? "" : "/" + e.context?.type}`);
+	const info = `v4 · Tidal joue ${l.trackId ?? "rien"} (${l.playing ? "lecture" : "pause"} ${Math.round(l.position)} ms) · file Tidal ${els.join(" ")} · suivi auto ${settings.autoFollow ? "oui" : "non"} · DJ ${state.follow ? "oui" : "non"} · latence ${settings.seekLatencyMs} ms`;
+	send({ type: "report", info, log: getJournal().join("\n") });
+	toast("Envoi du rapport…", "info");
+}

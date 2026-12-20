@@ -236,6 +236,29 @@ async function handle(ws, member, roomRef, msg) {
     return;
   }
 
+  // Journal de la salle (pour les rapports de bug) : qui envoie quoi, et quand
+  if (!['status', 'ping', 'chat', 'react', 'report', 'search', 'listRooms'].includes(msg.type)) {
+    const brief = msg.type === 'seek' ? ` ${Math.round(msg.pos)}ms` : msg.track ? ` ${msg.track.id}` : msg.tracks ? ` ${msg.tracks.length} morceau(x)` : '';
+    (r.log ??= []).push(`${new Date().toISOString().slice(11, 23)} ${member.name}: ${msg.type}${brief}`);
+    if (r.log.length > 300) r.log.splice(0, r.log.length - 300);
+  }
+  if (msg.type === 'report') {
+    const id = Array.from({ length: 6 }, () => CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]).join('');
+    const cur = r.queue[r.current];
+    const text = [
+      `Rapport ${id} — ${new Date().toISOString()} — salle ${r.code} « ${r.name} » — envoyé par ${member.name}`,
+      `Plugin : ${clean(msg.info, 300)}`,
+      `Salle : ${r.playing ? 'lecture' : 'pause'} · morceau ${cur ? cur.id + ' « ' + cur.title + ' »' : 'aucun'} · position ${Math.round(position(r))} ms · réglages ${JSON.stringify(r.settings)}`,
+      `Membres : ${[...r.members.values()].map((m) => `${m.name}${m.id === r.hostId ? ' (hôte)' : ''} [${m.status} · ${m.statusMsg || ''}]`).join(' | ')}`,
+      `File : ${r.queue.map((q, i) => (i === r.current ? '>' : '') + q.id).join(' ')}`,
+      '', '--- Journal de la salle (serveur) ---', ...(r.log || []).slice(-150),
+      '', `--- Journal du plugin (${member.name}) ---`, String(msg.log || '').slice(0, 60000),
+    ].join('\n');
+    reports.set(id, text);
+    if (reports.size > 50) reports.delete(reports.keys().next().value);
+    return send(ws, { type: 'reportSaved', id });
+  }
+
   const ctrl = canControl(r, member);
   const deny = (what = 'contrôler la lecture') => send(ws, { type: 'error', msg: `Seul l'hôte peut ${what} dans cette salle.` });
 
@@ -489,6 +512,7 @@ function loadLunaFiles() {
   } catch {}
   return out;
 }
+const reports = new Map();
 const CORS = { 'access-control-allow-origin': '*', 'cache-control': 'no-cache' };
 const server = http.createServer((req, res) => {
   const p = new URL(req.url, 'http://x').pathname.replace(/\/+$/, '');
@@ -498,6 +522,12 @@ const server = http.createServer((req, res) => {
     if (!body) { res.writeHead(404, CORS); return res.end('Introuvable'); }
     res.writeHead(200, { ...CORS, 'content-type': f.endsWith('.mjs') ? 'text/javascript; charset=utf-8' : 'application/json; charset=utf-8' });
     return res.end(body);
+  }
+  const rep = p.match(/^\/debug\/report\/([A-Z0-9]{6})$/i);
+  if (rep) {
+    const body = reports.get(rep[1].toUpperCase());
+    res.writeHead(body ? 200 : 404, { ...CORS, 'content-type': 'text/plain; charset=utf-8' });
+    return res.end(body || 'Rapport introuvable (le serveur a peut-être redémarré).');
   }
   if (p === '/rooms') {
     res.writeHead(200, { ...CORS, 'content-type': 'application/json; charset=utf-8' });

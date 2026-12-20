@@ -273,3 +273,5 @@
 #ts-float { position: fixed; right: 18px; bottom: 110px; z-index: 9998; display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 999px; background: rgba(24,24,30,.92); color: #f4f4f6; border: 1px solid rgba(255,255,255,.1); font-size: 12px; font-weight: 600; cursor: pointer; box-shadow: 0 8px 24px rgba(0,0,0,.45); user-select: none; backdrop-filter: blur(10px); transition: transform .12s, border-color .12s; }
 #ts-float:hover { border-color: #33ffee; transform: translateY(-1px); }
 #ts-float .ts-float-logo { color: #33ffee; }
+.ts-report { margin-top: 10px; display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ts-dim, #aaa); background: var(--ts-panel2); border: 1px solid var(--ts-line); border-radius: 10px; padding: 8px 10px; }
+.ts-report b { color: var(--ts-text, #fff); letter-spacing: 2px; font-family: ui-monospace, monospace; }

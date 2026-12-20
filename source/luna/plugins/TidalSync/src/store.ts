@@ -28,6 +28,7 @@ export const state = {
 	sync: "idle",
 	syncMsg: "",
 	follow: false,
+	reportId: "" as string,
 	results: null as null | { q?: string; results?: any[]; error?: string },
 	toast: null as null | { msg: string; t: number; kind?: "error" | "info" },
 	reactions: [] as Reaction[],

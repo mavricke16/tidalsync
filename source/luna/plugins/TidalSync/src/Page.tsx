@@ -1,6 +1,6 @@
 import React from "react";
 
-import { copyInvite, createRoom, joinRoom, leave, refreshRooms, send, tidalProfileName } from "./connection";
+import { copyInvite, copyText, createRoom, joinRoom, leave, refreshRooms, send, sendReport, tidalProfileName } from "./connection";
 import { DEFAULT_SERVER, settings } from "./settings";
 import {
 	ask,
@@ -841,9 +841,20 @@ function MembersTab() {
 					<input type="checkbox" checked={st.follow} disabled={!ctrl} onChange={(e) => update({ follow: e.target.checked })} />
 					<span>Mode DJ : mon Tidal mène la salle en permanence</span>
 				</label>
-				<button className="ts-ghost" style={{ marginTop: 10 }} onClick={resync}>
-					{I.sync} Me resynchroniser
-				</button>
+				<div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
+					<button className="ts-ghost" onClick={resync}>
+						{I.sync} Me resynchroniser
+					</button>
+					<button className="ts-ghost" title="Envoie le journal de synchro pour qu'on puisse corriger un bug" onClick={sendReport}>
+						🐞 Envoyer un rapport
+					</button>
+				</div>
+				{st.reportId && (
+					<div className="ts-report">
+						Rapport envoyé · code <b>{st.reportId}</b>
+						<button className="ts-chip" onClick={() => copyText(st.reportId!).then((ok) => ok && toast("Code copié", "info"))}>Copier</button>
+					</div>
+				)}
 			</div>
 		</div>
 	);
