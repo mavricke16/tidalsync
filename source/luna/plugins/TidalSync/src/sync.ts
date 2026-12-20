@@ -142,7 +142,7 @@ function onUserAction(type: string) {
 }
 for (const type of USER_ACTIONS) {
 	try {
-		redux.intercept(type as any, unloads, () => onUserAction(type));
+		redux.intercept(type as any, unloads, () => void onUserAction(type));
 	} catch (e) {
 		trace.err.withContext("intercept " + type)(e);
 	}
@@ -221,7 +221,7 @@ function onQueueAdd(type: string, payload: any) {
 }
 for (const type of Object.keys(QUEUE_ADDS)) {
 	try {
-		redux.intercept(type as any, unloads, (payload: any) => onQueueAdd(type, payload));
+		redux.intercept(type as any, unloads, (payload: any) => void onQueueAdd(type, payload));
 	} catch (e) {
 		trace.err.withContext("intercept " + type)(e);
 	}
@@ -417,24 +417,29 @@ async function tick() {
 			report("syncing", "Changement de morceau…");
 			const triesSoFar = playTries.get(item.uid) ?? 0;
 			// Après plusieurs essais ratés, on arrête de relancer en boucle : on prévient et on attend
-			if (triesSoFar >= 4) return report("error", "Impossible de lire ce morceau ici · « Me resynchroniser » pour réessayer");
+			if (triesSoFar >= 5) return report("error", "Impossible de lire ce morceau ici · « Me resynchroniser » pour réessayer");
 			return act("play", 3500, async () => {
 				const tries = triesSoFar + 1;
 				playTries.set(item.uid, tries);
 				markSelfQueued(item.id);
 				lastSelfQueueAt = Date.now();
 				pendingPlay = { roomId: item.id, fromLocal: readLocal().trackId, at: Date.now() };
+				// Chaque essai utilise une méthode différente : si l'une ne marche pas sur ce Tidal, la suivante prend le relais
+				const id = asItemId(item.id);
+				const A: any = redux.actions;
 				const at = localUpcomingIndex(item.id);
+				const method = tries === 1 && at >= 0 ? "moveTo" : (["addNow", "lunaPlay", "addNextThenMove", "addNowKeep"] as const)[(tries - (at >= 0 ? 2 : 1)) % 4];
+				trace.log(`play ${item.id} essai ${tries} (${method})`);
 				self(() => {
-					if (at >= 0) {
-						// Déjà prévu dans la file de Tidal : on saute dessus (pas de doublon)
-						(redux.actions as any)["playQueue/MOVE_TO"](at);
-					} else {
-						// « Lire maintenant » natif de Tidal : une seule commande, pas de course entre « ajouter » et « suivant »
-						(redux.actions as any)["playQueue/ADD_NOW"]({ context: { type: "UNKNOWN" }, mediaItemIds: [asItemId(item.id)], fromIndex: 0 });
-					}
-					PlayState.play();
+					if (method === "moveTo") A["playQueue/MOVE_TO"](at);
+					else if (method === "addNow") A["playQueue/ADD_NOW"]({ context: { type: "UNKNOWN" }, mediaItemIds: [id], fromIndex: 0, overwritePlayQueue: true });
+					else if (method === "lunaPlay") PlayState.play(id as any);
+					else if (method === "addNowKeep") A["playQueue/ADD_NOW"]({ context: { type: "UNKNOWN" }, mediaItemIds: [id], fromIndex: 0 });
+					else A["playQueue/ADD_NEXT"]({ mediaItemIds: [id], context: { type: "UNKNOWN" } });
+					if (method !== "lunaPlay" && method !== "addNextThenMove") PlayState.play();
 				});
+				// Laisse à Tidal le temps d'ajouter le morceau avant de passer dessus
+				if (method === "addNextThenMove") setTimeout(() => self(() => { A["playQueue/MOVE_NEXT"](); PlayState.play(); }), 700);
 				if (tries === 3) {
 					const mi = await MediaItem.fromId(item.id).catch(() => undefined);
 					toast(
