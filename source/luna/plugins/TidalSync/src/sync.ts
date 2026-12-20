@@ -277,6 +277,25 @@ function prepareNext(currentUid: string, nextId: string, nextUid: string) {
 	}, false);
 }
 
+
+// ---- Même morceau, identifiant différent ----
+// Tidal peut jouer un morceau sous un autre identifiant que celui de la salle (autre version du même titre,
+// catalogue d'un autre pays, morceau importé). Sans ça, on relancerait le morceau en boucle toutes les 4 s.
+const alias = new Map<string, string>(); // identifiant local -> identifiant de la salle
+let pendingPlay: { roomId: string; fromLocal: string | null; at: number } | null = null;
+const norm = (t?: string) => (t ?? "").toLowerCase().replace(/\(.*?\)|\[.*?\]/g, "").replace(/[^a-z0-9\u00c0-\u024f]+/g, "");
+function same(localId: string | null, item?: { id: string; title?: string | null; duration?: number | null } | null, local?: Local): boolean {
+	if (!localId || !item) return false;
+	if (localId === item.id || alias.get(localId) === item.id) return true;
+	if (local && local.trackId === localId && local.title && item.title && norm(local.title) && norm(local.title) === norm(item.title)) {
+		if (!item.duration || !local.duration || Math.abs(item.duration - local.duration) < 4000) {
+			alias.set(localId, item.id);
+			return true;
+		}
+	}
+	return false;
+}
+
 // ---- Boucle de synchro ----
 const last: Record<string, number> = {};
 const ago = (k: string) => Date.now() - (last[k] ?? 0);
@@ -329,16 +348,21 @@ async function tick() {
 		const r = state.room;
 		if (!r) return void (lastStatus = "");
 		const item = currentItem();
+		// Juste après qu'on a lancé le morceau de la salle, ce que Tidal joue est ce morceau-là, même sous un autre identifiant
+		if (pendingPlay && Date.now() - pendingPlay.at < 6000 && userIntentAt < pendingPlay.at && local.trackId && local.trackId !== pendingPlay.fromLocal && item?.id === pendingPlay.roomId && local.trackId !== item.id) {
+			alias.set(local.trackId, item.id);
+			pendingPlay = null;
+		}
 
 		// Le premier à lire le morceau complète les infos de la file
-		if (item && local.trackId === item.id && (!item.title || !item.duration) && !reported.has(item.id)) {
+		if (item && same(local.trackId, item, local) && (!item.title || !item.duration) && !reported.has(item.id)) {
 			reported.add(item.id);
 			const mi = await MediaItem.fromId(item.id);
 			if (mi) send({ type: "trackInfo", ...(await trackInfo(mi)) });
 		}
 
 		// Dès que la salle a pris en compte mon changement, je rends la main (pas de bras de fer avec les autres)
-		if (userIntentAt && Date.now() - userIntentAt > 1200 && item && local.trackId === item.id && local.playing === r.playing && Math.abs(local.position - expectedPos()) < 2000) userIntentAt = 0;
+		if (userIntentAt && Date.now() - userIntentAt > 1200 && item && same(local.trackId, item, local) && local.playing === r.playing && Math.abs(local.position - expectedPos()) < 2000) userIntentAt = 0;
 		const recentIntent = userIntentAt > lastSelfAt && Date.now() - userIntentAt < 6000;
 		const leading = canControl() && (state.follow || (settings.autoFollow && recentIntent));
 		if (recentIntent && !canControl() && Date.now() - deniedToastAt > 8000 && Date.now() - userIntentAt < 1500) {
@@ -347,13 +371,13 @@ async function tick() {
 		}
 		if (leading) {
 			// Mode DJ, ou changement fait à la main dans Tidal : ça part vers la salle
-			if (local.trackId && local.trackId !== item?.id) {
+			if (local.trackId && !same(local.trackId, item, local)) {
 				if (ago("fTrack") > 3000) {
 					last.fTrack = Date.now();
 					const nextItem = r.queue[r.current + 1];
 					const prevItem = r.queue[r.current - 1];
-					if (nextItem?.id === local.trackId) send({ type: "next" });
-					else if (prevItem?.id === local.trackId) send({ type: "prev" });
+					if (same(local.trackId, nextItem, local)) send({ type: "next" });
+					else if (same(local.trackId, prevItem, local)) send({ type: "prev" });
 					else {
 						const mi = await MediaItem.fromId(local.trackId);
 						const info = mi ? await trackInfo(mi) : { id: local.trackId };
@@ -383,12 +407,12 @@ async function tick() {
 		}
 		const exp = expectedPos();
 		const dur = item.duration || local.duration;
-		if (local.trackId !== item.id) {
+		if (!same(local.trackId, item, local)) {
 			// Fin de morceau : Tidal enchaîne un peu avant la salle. On ne revient pas en arrière
 			// sur le morceau qui se termine, on attend que la salle passe au suivant.
 			const nextItem = r.queue[r.current + 1];
 			if (r.playing && dur > 0 && exp > dur - 3000 && exp < dur + 4000) return report("syncing", "Morceau suivant…");
-			if (nextItem?.id === local.trackId && r.playing && dur > 0 && exp > dur - 6000) return report("syncing", "Morceau suivant…");
+			if (same(local.trackId, nextItem, local) && r.playing && dur > 0 && exp > dur - 6000) return report("syncing", "Morceau suivant…");
 			report("syncing", "Changement de morceau…");
 			return act("play", 4000, async () => {
 				const tries = (playTries.get(item.uid) ?? 0) + 1;
@@ -399,6 +423,7 @@ async function tick() {
 				} catch {}
 				markSelfQueued(item.id);
 				lastSelfQueueAt = Date.now();
+				pendingPlay = { roomId: item.id, fromLocal: readLocal().trackId, at: Date.now() };
 				// Si le morceau est déjà prévu dans la file de Tidal, on saute dessus au lieu de l'ajouter
 				// une fois de plus (sinon la file d'attente de Tidal se remplit de doublons).
 				const at = localUpcomingIndex(item.id);
@@ -433,7 +458,7 @@ async function tick() {
 		}
 		// Le bon morceau joue : on prépare le suivant de la salle dans la file de Tidal
 		const upNext = r.queue[r.current + 1];
-		if (upNext && local.trackId === item.id && Date.now() - trackChangedAt > 1500) prepareNext(item.uid, upNext.id, upNext.uid);
+		if (upNext && same(local.trackId, item, local) && Date.now() - trackChangedAt > 1500) prepareNext(item.uid, upNext.id, upNext.uid);
 		const tolerance = Date.now() - trackChangedAt < 3000 ? 2000 : 800;
 		if (Math.abs(drift) > tolerance && (!dur || exp < dur - 2500)) {
 			report("syncing", `Recalage (${(drift / 1000).toFixed(1)} s)`);
