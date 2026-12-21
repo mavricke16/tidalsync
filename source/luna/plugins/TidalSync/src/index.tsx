@@ -8,7 +8,7 @@ import styles from "file://styles.css?minify";
 import { isJoined, joinRoom, send } from "./connection";
 import { trace, unloads } from "./index.safe";
 import { TidalSyncPage } from "./Page";
-import { settings, stopSettingsBackup } from "./settings";
+import { settings, stopSettingsBackup, setUiScale } from "./settings";
 unloads.add(stopSettingsBackup);
 import { state, update } from "./store";
 import { collectTracks } from "./sync";
@@ -30,6 +30,16 @@ const onKey = (e: KeyboardEvent) => {
 		e.preventDefault();
 		e.stopPropagation();
 		openPage();
+	}
+	// Ctrl+Alt+= / Ctrl+Alt+− / Ctrl+Alt+0 : taille de l'interface TidalSync (seulement quand la page est ouverte)
+	if (e.ctrlKey && e.altKey && !e.shiftKey && document.querySelector(".ts-root")) {
+		const k = e.key;
+		const d = k === "=" || k === "+" || e.code === "Equal" || e.code === "NumpadAdd" ? 10 : k === "-" || e.code === "Minus" || e.code === "NumpadSubtract" ? -10 : 0;
+		if (d || k === "0" || e.code === "Digit0" || e.code === "Numpad0") {
+			e.preventDefault();
+			e.stopPropagation();
+			setUiScale(d ? (settings.uiScale || 100) + d : 100);
+		}
 	}
 };
 window.addEventListener("keydown", onKey, true);
@@ -184,6 +194,7 @@ export const Settings = () => {
 	const [autoJoin, setAutoJoin] = React.useState(settings.autoJoin);
 	const [floatBtn, setFloatBtn] = React.useState(settings.showFloatingButton);
 	const [latency, setLatency] = React.useState(settings.seekLatencyMs);
+	const [uiScale, setScale] = React.useState(settings.uiScale || 100);
 	return (
 		<LunaSettings>
 			<LunaButtonSetting title="Ouvrir TidalSync" desc="Raccourci : Ctrl+Shift+Y, ou menu de ton profil → TidalSync" onClick={openPage}>
@@ -208,6 +219,17 @@ export const Settings = () => {
 				min={0}
 				max={2000}
 				onNumber={(n: number) => setLatency((settings.seekLatencyMs = n))}
+			/>
+			<LunaNumberSetting
+				title="Taille de l'interface (%)"
+				desc="Agrandit ou réduit la page TidalSync, en plus de l'adaptation automatique à ton écran (défaut 100). Raccourcis : Ctrl+Alt+= et Ctrl+Alt+−"
+				value={uiScale}
+				min={60}
+				max={160}
+				onNumber={(n: number) => {
+					setUiScale(n);
+					setScale(settings.uiScale);
+				}}
 			/>
 		</LunaSettings>
 	);

@@ -1,7 +1,7 @@
 import React from "react";
 
 import { copyInvite, copyText, createRoom, joinRoom, leave, refreshRooms, send, sendReport, tidalProfileName } from "./connection";
-import { DEFAULT_SERVER, settings } from "./settings";
+import { DEFAULT_SERVER, settings, setUiScale, UI_SCALE_EVENT } from "./settings";
 import {
 	ask,
 	canAdd,
@@ -990,6 +990,32 @@ function MembersTab({ openSettings }: { openSettings: () => void }) {
 	);
 }
 
+function UiScaleControl() {
+	const [v, setV] = React.useState(settings.uiScale || 100);
+	const change = (n: number) => {
+		setUiScale(n);
+		setV(settings.uiScale);
+	};
+	return (
+		<div className="ts-scalectl">
+			<label htmlFor="ts-uiscale">Taille de l'interface : {v} %</label>
+			<div className="ts-row" style={{ gap: 8 }}>
+				<button className="ts-icon" aria-label="Plus petit" onClick={() => change(v - 10)}>
+					A−
+				</button>
+				<input id="ts-uiscale" type="range" min={60} max={160} step={5} value={v} onChange={(e) => change(Number(e.target.value))} />
+				<button className="ts-icon" aria-label="Plus grand" onClick={() => change(v + 10)}>
+					A+
+				</button>
+				<button className="ts-chip" disabled={v === 100} onClick={() => change(100)}>
+					Auto
+				</button>
+			</div>
+			<div className="ts-hint">S'ajoute à l'adaptation automatique à ton écran. Raccourcis : Ctrl+Alt+= / Ctrl+Alt+−.</div>
+		</div>
+	);
+}
+
 function MySettings() {
 	const st = useStore();
 	const ctrl = canControl();
@@ -1000,6 +1026,7 @@ function MySettings() {
 			<div className="ts-mysync">
 				<SyncPill />
 			</div>
+			<UiScaleControl />
 			<label className="ts-switch" title="Quand tu changes de morceau, mets pause ou avances dans Tidal, toute la salle suit">
 				<input type="checkbox" checked={auto} disabled={!ctrl} onChange={(e) => setAuto((settings.autoFollow = e.target.checked))} />
 				<span>Mes changements dans Tidal sont suivis par la salle</span>
@@ -1315,16 +1342,19 @@ function useFitScale(ref: React.RefObject<HTMLDivElement | null>) {
 			const w = r.width || window.innerWidth;
 			const h = Math.max(400, window.innerHeight - top - PLAYER_BAR);
 			// La taille suit la largeur ; la hauteur restante est remplie par la pochette (voir styles.css)
-			const z = Math.max(0.65, Math.min(1, w / BASE_W));
+			const auto = Math.max(0.65, Math.min(1, w / BASE_W));
+			const z = Math.max(0.5, Math.min(1.6, auto * ((settings.uiScale || 100) / 100)));
 			setV((o) => (Math.abs(o.z - z) < 0.005 && Math.abs(o.h - h) < 4 ? o : { z: Math.round(z * 1000) / 1000, h }));
 		};
 		measure();
 		const ro = new ResizeObserver(measure);
 		ro.observe(el);
 		window.addEventListener("resize", measure);
+		window.addEventListener(UI_SCALE_EVENT, measure);
 		return () => {
 			ro.disconnect();
 			window.removeEventListener("resize", measure);
+			window.removeEventListener(UI_SCALE_EVENT, measure);
 		};
 	}, []);
 	return v;

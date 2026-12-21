@@ -420,3 +420,6 @@ body.ts-dragging, body.ts-dragging * { cursor: grabbing !important; user-select:
 .ts-track.ts-dragsrc { opacity: .4; }
 .ts-track.ts-drop-before { box-shadow: inset 0 3px 0 var(--ts-accent); }
 .ts-track.ts-drop-after { box-shadow: inset 0 -3px 0 var(--ts-accent); }
+.ts-scalectl { margin-top: 12px; }
+.ts-root .ts-scalectl input[type=range] { flex: 1; }
+.ts-root .ts-scalectl .ts-icon { width: 36px; height: 32px; font-weight: 700; }
