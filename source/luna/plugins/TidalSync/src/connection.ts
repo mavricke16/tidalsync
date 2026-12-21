@@ -73,8 +73,26 @@ export function tidalProfileName(): string {
 	}
 }
 
+const MAX_MSG = 400 * 1024; // le serveur accepte 512 Ko par message
 export function send(msg: object) {
-	if (ws?.readyState === 1) ws.send(JSON.stringify(msg));
+	if (ws?.readyState !== 1) return;
+	const m: any = msg;
+	// Gros ajouts (playlists de centaines de morceaux) : envoyés par paquets de 100
+	if ((m.type === "add" || m.type === "addNext") && Array.isArray(m.tracks) && m.tracks.length > 100) {
+		const chunks: any[][] = [];
+		for (let i = 0; i < m.tracks.length; i += 100) chunks.push(m.tracks.slice(i, i + 100));
+		// « Lire ensuite » insère chaque paquet juste après le morceau en cours : on les envoie à l'envers pour garder l'ordre
+		if (m.type === "addNext") chunks.reverse();
+		for (const tracks of chunks) send({ ...m, tracks });
+		return;
+	}
+	if (m.type === "playNow" && Array.isArray(m.rest) && m.rest.length > 100) m.rest = m.rest.slice(0, 100);
+	const text = JSON.stringify(m);
+	if (text.length > MAX_MSG) {
+		console.warn("[TidalSync] message trop gros, pas envoyé :", m.type, text.length);
+		return;
+	}
+	ws.send(text);
 }
 
 // Liste des salles publiques (sans se connecter)
@@ -335,6 +353,6 @@ export function sendReport() {
 	const q: any = (redux.store.getState() as any).playQueue ?? {};
 	const els = (q.elements ?? []).slice(0, 12).map((e: any, i: number) => `${i === q.currentIndex ? ">" : ""}${e.mediaItemId}${e.context?.type === "UNKNOWN" ? "" : "/" + e.context?.type}`);
 	const info = `v4 · Tidal joue ${l.trackId ?? "rien"} (${l.playing ? "lecture" : "pause"} ${Math.round(l.position)} ms) · file Tidal ${els.join(" ")} · suivi auto ${settings.autoFollow ? "oui" : "non"} · DJ ${state.follow ? "oui" : "non"} · latence ${settings.seekLatencyMs} ms`;
-	send({ type: "report", info, log: getJournal().join("\n") });
+	send({ type: "report", info, log: getJournal().join("\n").slice(-40000) });
 	toast("Envoi du rapport…", "info");
 }

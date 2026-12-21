@@ -481,7 +481,7 @@ async function handle(ws, member, roomRef, msg) {
       if (kind === 'invite' && now() - last < 15000) return reply({ ok: false, error: 'Invitation déjà envoyée il y a quelques secondes' });
       r.discordSent.set(key, now());
       if (r.discordSent.size > 200) r.discordSent.delete(r.discordSent.keys().next().value);
-      discord.sendToDiscord(r, { kind, webhook: msg.webhook, accent: msg.accent }).then((out) => {
+      discord.sendToDiscord(r, { kind, webhook: msg.webhook, accent: msg.accent }).catch((e) => ({ ok: false, error: String(e?.message || e) })).then((out) => {
         if (!out.ok) r.discordSent.delete(key);
         reply(out);
       });
@@ -649,11 +649,14 @@ const server = http.createServer((req, res) => {
   res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
   res.end(`TidalSync serveur OK — ${rooms.size} salle(s)\nPlugin TidaLuna : ajoute l'adresse de ce serveur suivie de /luna/store.json dans Luna Settings → Plugin Store.\n`);
 });
-const wss = new WebSocketServer({ server, maxPayload: 64 * 1024 });
+// 512 Ko : de la marge pour les photos de profil et les rapports de bug
+const wss = new WebSocketServer({ server, maxPayload: 512 * 1024 });
 wss.on('error', () => {});
 wss.on('connection', (ws) => {
   const member = { id: randomUUID().slice(0, 8), name: '?', status: 'connecting', ws };
   const roomRef = { room: null };
+  // Une erreur sur UNE connexion (message trop gros, coupure…) ferme cette connexion, jamais le serveur entier
+  ws.on('error', (e) => { console.warn('Connexion fermée :', e?.message || e); try { ws.terminate(); } catch {} });
   let alive = true;
   ws.on('pong', () => (alive = true));
   const hb = setInterval(() => { if (!alive) return ws.terminate(); alive = false; ws.ping(); }, 20000);
