@@ -981,7 +981,7 @@ function MemberRow({ m }: { m: Member }) {
 				<div className="ts-t1 ts-member-name">
 					{m.name}
 					{m.id === r.hostId && <span className="ts-hostbadge">Hôte</span>}
-					{isMe && <span className="ts-muted"> (toi)</span>}
+					{isMe ? <span className="ts-muted"> (toi)</span> : m.tidalName && m.tidalName !== m.name ? <span className="ts-muted ts-tidalname" title="Pseudo Tidal"> ({m.tidalName})</span> : null}
 				</div>
 				<div className={cx("ts-t2", "ts-member-state", ring)} title={m.statusMsg}>
 					{stateText(m)}

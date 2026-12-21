@@ -73,7 +73,7 @@ function publicState(r) {
   return {
     code: r.code, name: r.name, isPublic: r.isPublic, locked: !!r.password, hostId: r.hostId,
     settings: r.settings, allowAll: r.settings.control === 'all',
-    members: [...r.members.values()].map((m) => ({ id: m.id, name: m.name, status: m.status, statusMsg: m.statusMsg, follow: m.follow, rtt: m.rtt ?? null, joinedAt: m.joinedAt, avatar: m.avatar ? m.avatar.ver : null })),
+    members: [...r.members.values()].map((m) => ({ id: m.id, name: m.name, status: m.status, statusMsg: m.statusMsg, follow: m.follow, rtt: m.rtt ?? null, joinedAt: m.joinedAt, avatar: m.avatar ? m.avatar.ver : null, tidalName: m.tidalName || null })),
     queue: r.queue, current: r.current, ended: r.ended, playing: r.playing, startedAt: r.startedAt, pausedPos: r.pausedPos,
     waiting: r.waiting ? { uid: r.waiting.uid, ready: r.waiting.ready.length, total: r.members.size } : null,
     skipVotes: r.skipVotes.size, skipNeeded: Math.max(1, Math.ceil(r.members.size / 2)),
@@ -459,6 +459,7 @@ async function handle(ws, member, roomRef, msg) {
       // et la redistribue (GET /avatar/<salle>/<membre>), pour que Tidal n'ait pas à charger d'images externes.
       const reply = (ok, error) => send(ws, { type: 'avatarResult', ok, error });
       const url = String(msg.url || '');
+      if (msg.tidalName !== undefined) member.tidalName = String(msg.tidalName || '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 32) || null;
       if (!url) { member.avatar = null; pushState(r); return reply(true); }
       loadAvatar(url).then((img) => {
         if (!img) return reply(false, 'Image introuvable ou trop lourde');

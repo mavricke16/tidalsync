@@ -440,3 +440,6 @@ body.ts-dragging, body.ts-dragging * { cursor: grabbing !important; user-select:
 .ts-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; border-radius: 50%; }
 .ts-avpick { margin-top: 12px; }
 .ts-avpick-preview { width: 52px; height: 52px; flex: none; font-size: 20px; }
+
+/* Pseudo Tidal des autres membres, à côté du nom */
+.ts-tidalname { display: inline-block; max-width: 14em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; font-weight: 500; }

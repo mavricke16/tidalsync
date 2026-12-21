@@ -2,7 +2,7 @@
 // Le serveur TidalSync garde la photo de chacun et la redistribue ; le plugin la charge en mémoire
 // (data URL), pour ne pas dépendre des images externes que Tidal pourrait bloquer.
 import { redux, TidalApi } from "@luna/lib";
-import { normalizeUrl, send } from "./connection";
+import { normalizeUrl, send, tidalProfileName } from "./connection";
 import { settings } from "./settings";
 import { state, toast } from "./store";
 import { log } from "./sync";
@@ -173,7 +173,7 @@ export async function sendMyAvatar(showResult = false) {
 			else toast("Photo de profil mise à jour", "info");
 		};
 	}
-	send({ type: "avatar", url });
+	send({ type: "avatar", url, tidalName: tidalProfileName() });
 }
 export function setAvatarSource(src: AvatarSource) {
 	settings.avatarSource = src;
