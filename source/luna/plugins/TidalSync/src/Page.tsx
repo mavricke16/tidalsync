@@ -98,6 +98,55 @@ const Thumb = ({ src, size = 44, playing }: { src?: string | null; size?: number
 		)}
 	</div>
 );
+// Icônes (traits fins, couleur du texte)
+const svg = (d: React.ReactNode, size = 18, fill = false) => (
+	<svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill={fill ? "currentColor" : "none"} stroke={fill ? "none" : "currentColor"} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+		{d}
+	</svg>
+);
+const Ic = {
+	prev: (s = 22) => svg(<path d="M6 5h2v14H6zM20 5v14L9 12z" />, s, true),
+	next: (s = 22) => svg(<path d="M16 5h2v14h-2zM4 5v14l11-7z" />, s, true),
+	play: (s = 26) => svg(<path d="M7 4.5v15l13-7.5z" />, s, true),
+	pause: (s = 26) => svg(<path d="M6 4h4v16H6zM14 4h4v16h-4z" />, s, true),
+	gear: (s = 18) => svg(<><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></>, s),
+	copy: (s = 14) => svg(<><rect x="9" y="9" width="12" height="12" rx="2" /><path d="M5 15V5a2 2 0 0 1 2-2h10" /></>, s),
+	grip: (s = 14) => svg(<><circle cx="9" cy="6" r="1.6" /><circle cx="15" cy="6" r="1.6" /><circle cx="9" cy="12" r="1.6" /><circle cx="15" cy="12" r="1.6" /><circle cx="9" cy="18" r="1.6" /><circle cx="15" cy="18" r="1.6" /></>, s, true),
+	check: (s = 16) => svg(<path d="M20 6 9 17l-5-5" />, s),
+	load: (s = 16) => svg(<path d="M21 12a9 9 0 1 1-6.2-8.6" />, s),
+	start: (s = 16) => svg(<path d="M5 3l14 9-14 9V3z" />, s),
+	wait: (s = 16) => svg(<><circle cx="12" cy="12" r="10" /><path d="M12 6v6l4 2" /></>, s),
+	warn: (s = 16) => svg(<><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" /><path d="M12 9v4M12 17h.01" /></>, s),
+	sync: (s = 16) => svg(<><path d="M21 12a9 9 0 0 1-15.5 6.3L3 16" /><path d="M3 12a9 9 0 0 1 15.5-6.3L21 8" /><path d="M21 3v5h-5M3 21v-5h5" /></>, s),
+	more: (s = 14) => svg(<><circle cx="5" cy="12" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="19" cy="12" r="2" /></>, s, true),
+};
+
+// Pastille de synchro : icône + couleur + texte clair selon ce que fait ton Tidal
+function syncView(st: ReturnType<typeof useStore>): { kind: "ok" | "load" | "start" | "wait" | "err"; label: string } {
+	if (st.conn !== "online") return { kind: st.conn === "connecting" || st.conn === "reconnecting" ? "load" : "err", label: st.connMsg || (st.conn === "connecting" ? "Connexion…" : "Hors ligne") };
+	const m = st.syncMsg || "";
+	if (st.sync === "error" || st.sync === "noTidal") return { kind: "err", label: st.sync === "noTidal" ? "Tidal non détecté" : "Lecture impossible" };
+	if (/^En attente des autres/.test(m)) return { kind: "wait", label: m.replace("En attente des autres", "En attente").replace(/\((\d+)\/(\d+)\)…/, "· $1/$2 prêts") };
+	if (/^Départ/.test(m)) return { kind: "start", label: "Départ…" };
+	if (st.sync === "synced") {
+		const e = m.match(/^Écart (-?[\d.]+) s/);
+		if (e) return { kind: "ok", label: `Synchronisé · ${Math.abs(Number(e[1])).toFixed(1).replace(".", ",")} s` };
+		return { kind: "ok", label: m || "Synchronisé" };
+	}
+	return { kind: "load", label: m || "Synchronisation…" };
+}
+function SyncPill() {
+	const st = useStore();
+	const v = syncView(st);
+	const icon = { ok: Ic.check(15), load: Ic.load(15), start: Ic.start(15), wait: Ic.wait(15), err: Ic.warn(15) }[v.kind];
+	return (
+		<span className={cx("ts-syncpill", `ts-sp-${v.kind}`)} role="status" title={st.syncMsg || ""}>
+			<span className={cx("ts-sp-icon", v.kind === "load" && "ts-spin")}>{icon}</span>
+			{v.label}
+		</span>
+	);
+}
+
 const I = { plus: "＋", lock: "🔒", globe: "🌐", gear: "⚙", copy: "⧉", prev: "⏮", next: "⏭", sync: "⟳", shuffle: "⤨", crown: "👑" };
 
 function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
@@ -312,22 +361,31 @@ function Lobby() {
 // ---------- Salle ----------
 function Progress({ dur }: { dur: number }) {
 	useTick(250);
-	const p = Math.min(expectedPos(), dur || Infinity);
+	const p = Math.max(0, Math.min(expectedPos(), dur || Infinity));
 	const ctrl = canControl();
+	const pct = dur ? (p / dur) * 100 : 0;
 	return (
 		<div className="ts-progress">
-			<span>{fmt(p)}</span>
 			<div
 				className={cx("ts-bar", !ctrl && "ts-locked")}
+				role="slider"
+				aria-label="Position dans le morceau"
+				aria-valuemin={0}
+				aria-valuemax={Math.round(dur / 1000)}
+				aria-valuenow={Math.round(p / 1000)}
 				onClick={(e) => {
 					if (!ctrl || !dur) return;
 					const r = e.currentTarget.getBoundingClientRect();
 					send({ type: "seek", pos: ((e.clientX - r.left) / r.width) * dur });
 				}}
 			>
-				<div className="ts-barfill" style={{ width: dur ? `${(p / dur) * 100}%` : 0 }} />
+				<div className="ts-barfill" style={{ width: `${pct}%` }} />
+				{dur > 0 && <div className="ts-barknob" style={{ left: `${pct}%` }} />}
 			</div>
-			<span>{fmt(dur)}</span>
+			<div className="ts-times">
+				<span>{fmt(p)}</span>
+				<span>{dur ? `-${fmt(dur - p)}` : ""}</span>
+			</div>
 		</div>
 	);
 }
@@ -384,54 +442,64 @@ function NowPlaying() {
 	const dur = it?.duration || (st.local?.trackId === it?.id ? st.local?.duration : 0) || 0;
 	return (
 		<div className="ts-np">
-			<div className="ts-np-cover-wrap">
-				<div className="ts-np-cover" style={{ backgroundImage: it?.cover ? `url("${it.cover}")` : undefined }}>
-					{!it?.cover && <span>♪</span>}
-				</div>
-				<Reactions />
-			</div>
-			<div className="ts-np-right">
-				<div className="ts-np-label">
-					{r.playing ? "En lecture" : it ? "En pause" : ""}
-					{it?.upload && <span className="ts-tag ts-tag-upload">upload</span>}
-				</div>
-				<div className="ts-np-titlerow">
-					<div className="ts-np-title">{it ? it.title || `Morceau ${it.id}` : r.ended ? "File terminée" : "Rien en cours"}</div>
-					{it && <LikeButton trackId={it.id} />}
-				</div>
-				<div className="ts-np-artist">{it ? it.artist || "" : "Clic droit sur un titre dans Tidal → « TidalSync : ajouter »"}</div>
-				{it?.addedBy && (
-					<div className="ts-np-by">
-						<Avatar id={it.addedById} name={it.addedBy} size={20} /> ajouté par <b>{it.addedBy}</b>
+			<div className="ts-np-top">
+				<div className="ts-np-cover-wrap">
+					<div className="ts-np-cover" role="img" aria-label={it?.title ? `Pochette de ${it.title}` : "Pochette"} style={{ backgroundImage: it?.cover ? `url("${it.cover}")` : undefined }}>
+						{!it?.cover && <span>♪</span>}
 					</div>
-				)}
-				<Progress dur={dur} />
-				<div className="ts-controls">
-					<button className="ts-icon ts-ctl" disabled={!ctrl} onClick={() => send({ type: "prev" })} title="Précédent">
-						{I.prev}
-					</button>
-					<button className="ts-big" disabled={!ctrl} onClick={() => send({ type: r.playing ? "pause" : "play" })} title="Lecture / pause">
-						{r.playing ? "❚❚" : "▶"}
-					</button>
-					<button className="ts-icon ts-ctl" disabled={!ctrl} onClick={() => send({ type: "next" })} title="Suivant">
-						{I.next}
-					</button>
+					<Reactions />
 				</div>
-				<div className="ts-reactbar">
-					{st.reactionList.map((e) => (
-						<button key={e} className="ts-react-btn" onClick={() => send({ type: "react", emoji: e })}>
-							{e}
-						</button>
-					))}
+				<div className="ts-np-right">
+					<div className="ts-np-label">
+						{r.playing && it && (
+							<span className="ts-np-eq" aria-hidden="true">
+								<i />
+								<i />
+								<i />
+							</span>
+						)}
+						{r.playing ? "En lecture" : it ? "En pause" : ""}
+						{it?.upload && <span className="ts-tag ts-tag-upload">upload</span>}
+					</div>
+					<div className="ts-np-title">{it ? it.title || `Morceau ${it.id}` : r.ended ? "File terminée" : "Rien en cours"}</div>
+					<div className="ts-np-artist">{it ? it.artist || "" : "Clic droit sur un titre dans Tidal → « TidalSync : ajouter »"}</div>
+					{it && (
+						<div className="ts-np-by">
+							{it.addedBy && (
+								<>
+									<Avatar id={it.addedById} name={it.addedBy} size={24} /> ajouté par <b>{it.addedBy}</b>
+								</>
+							)}
+							<LikeButton trackId={it.id} />
+						</div>
+					)}
 				</div>
-				<div className="ts-row ts-np-actions">
-					<button className="ts-ghost" disabled={!it} onClick={() => send({ type: "voteSkip" })}>
-						Voter pour passer · {r.skipVotes}/{r.skipNeeded}
+			</div>
+			<Progress dur={dur} />
+			<div className="ts-controls">
+				<button className="ts-ctl" disabled={!ctrl} onClick={() => send({ type: "prev" })} aria-label="Précédent" title="Précédent">
+					{Ic.prev()}
+				</button>
+				<button className="ts-big" disabled={!ctrl} onClick={() => send({ type: r.playing ? "pause" : "play" })} aria-label={r.playing ? "Pause" : "Lecture"} title="Lecture / pause">
+					{r.playing ? Ic.pause() : Ic.play()}
+				</button>
+				<button className="ts-ctl" disabled={!ctrl} onClick={() => send({ type: "next" })} aria-label="Suivant" title="Suivant">
+					{Ic.next()}
+				</button>
+				<span className="ts-ctl-sep" />
+				<button className="ts-ghost ts-pillbtn" disabled={!it} onClick={() => send({ type: "voteSkip" })}>
+					Voter pour passer · {r.skipVotes}/{r.skipNeeded}
+				</button>
+				<button className="ts-ghost ts-pillbtn" onClick={resync} title="Relance le morceau de la salle et se recale">
+					{Ic.sync(15)} Me resynchroniser
+				</button>
+			</div>
+			<div className="ts-reactbar" aria-label="Réactions">
+				{st.reactionList.map((e) => (
+					<button key={e} className="ts-react-btn" aria-label={`Réagir ${e}`} onClick={() => send({ type: "react", emoji: e })}>
+						{e}
 					</button>
-					<button className="ts-ghost" onClick={resync} title="Relance le morceau de la salle et se recale">
-						{I.sync} Me resynchroniser
-					</button>
-				</div>
+				))}
 			</div>
 		</div>
 	);
@@ -487,7 +555,8 @@ function QueueRow({ q, i }: { q: Item; i: number }) {
 			}}
 			onDoubleClick={() => ctrl && send({ type: "playIndex", uid: q.uid })}
 		>
-			<Thumb src={q.cover} size={40} playing={current && r.playing} />
+			{ctrl && !current && <span className="ts-grip">{Ic.grip()}</span>}
+			<Thumb src={q.cover} size={44} playing={current && r.playing} />
 			<div className="ts-meta">
 				<div className="ts-t1">
 					{q.title || `Morceau ${q.id}`} {q.upload && <span className="ts-tag ts-tag-upload" title="Morceau importé avec Tidal Upload">upload</span>}{" "}
@@ -497,7 +566,7 @@ function QueueRow({ q, i }: { q: Item; i: number }) {
 			</div>
 			{!current && (
 				<button className={cx("ts-vote", q.votes?.includes(st.you ?? "") && "ts-voted")} onClick={() => send({ type: "vote", uid: q.uid })} title="Voter pour faire remonter ce morceau">
-					👍{q.votes?.length ? <span>{q.votes.length}</span> : null}
+					▲{q.votes?.length ? <span>{q.votes.length}</span> : null}
 				</button>
 			)}
 			{q.addedById === "radio" ? <span className="ts-radio-dot" title="Ajouté par la radio">📻</span> : <Avatar id={q.addedById} name={q.addedBy} size={20} />}
@@ -547,6 +616,28 @@ function SavePlaylistModal({ onClose }: { onClose: () => void }) {
 				{busy ? "Création…" : "Créer la playlist"}
 			</button>
 		</Modal>
+	);
+}
+
+function NowCard({ q }: { q: Item }) {
+	const st = useStore();
+	useTick(500);
+	const dur = q.duration || 0;
+	const p = Math.max(0, Math.min(expectedPos(), dur || Infinity));
+	return (
+		<div className="ts-nowcard">
+			<div className="ts-row" style={{ gap: 12 }}>
+				<Thumb src={q.cover} size={52} playing={st.room!.playing} />
+				<div className="ts-meta">
+					<div className="ts-t1 ts-nowcard-title">{q.title || `Morceau ${q.id}`}</div>
+					<div className="ts-t2">{q.artist || "…"}</div>
+				</div>
+				<span className="ts-dur">{dur ? fmt(dur) : ""}</span>
+			</div>
+			<div className="ts-minibar">
+				<div style={{ width: dur ? `${(p / dur) * 100}%` : 0 }} />
+			</div>
+		</div>
 	);
 }
 
@@ -606,11 +697,13 @@ function QueueTab() {
 				</div>
 			)}
 			<div className="ts-scroll">
-				{cur.length > 0 && <div className="ts-section">En cours</div>}
-				{cur.map(({ q, i }) => (
-					<QueueRow key={q.uid} q={q} i={i} />
+				{cur.map(({ q }) => (
+					<NowCard key={q.uid} q={q} />
 				))}
-				<div className="ts-section">À suivre{next.length ? ` · ${next.length}` : ""}</div>
+				<div className="ts-section ts-section-row">
+					<span>À suivre{next.length ? ` · ${next.length}` : ""}</span>
+					{ctrl && next.length > 1 && <span className="ts-section-hint">glisse pour réordonner</span>}
+				</div>
 				{next.length ? next.map(({ q, i }) => <QueueRow key={q.uid} q={q} i={i} />) : <div className="ts-empty">Rien à suivre. Clic droit sur un morceau dans Tidal → « TidalSync : ajouter ».</div>}
 				{played.length > 0 && (
 					<details className="ts-played-block">
@@ -774,85 +867,123 @@ function ChatTab() {
 
 const latencyClass = (ms?: number | null) => (ms == null ? "" : ms < 120 ? "ts-good" : ms < 300 ? "ts-mid" : "ts-badl");
 
+const ringOf = (status: string) => (status === "synced" ? "ts-ring-ok" : status === "error" || status === "noTidal" ? "ts-ring-err" : status === "idle" ? "ts-ring-idle" : "ts-ring-load");
+const stateText = (m: Member) => {
+	if (m.status === "synced") {
+		const e = (m.statusMsg || "").match(/^Écart (-?[\d.]+) s/);
+		return e ? `Calé · ${Math.abs(Number(e[1])).toFixed(1).replace(".", ",")} s` : m.statusMsg || "Calé";
+	}
+	return m.statusMsg || STATUS[m.status] || "…";
+};
+
 function MemberRow({ m }: { m: Member }) {
 	const st = useStore();
 	const r = st.room!;
 	const host = isHost();
 	const isMe = m.id === st.you;
 	const rtt = isMe ? st.rtt : m.rtt;
+	const ring = ringOf(m.status);
 	return (
 		<div className="ts-member">
-			<div className="ts-avatar-wrap">
-				<Avatar id={m.id} name={m.name} size={34} />
-				<Dot s={m.status} />
+			<div className={cx("ts-ring", ring)}>
+				<Avatar id={m.id} name={m.name} size={40} />
 			</div>
 			<div className="ts-meta">
-				<div className="ts-t1">
+				<div className="ts-t1 ts-member-name">
 					{m.name}
-					{isMe && <span className="ts-muted"> (toi)</span>} {m.id === r.hostId && <span title="Hôte">{I.crown}</span>} {m.follow && <span title="Mode DJ">🎧</span>}
+					{m.id === r.hostId && <span className="ts-hostbadge">Hôte</span>}
+					{isMe && <span className="ts-muted"> (toi)</span>}
 				</div>
-				<div className="ts-t2" title={m.statusMsg}>
-					{STATUS[m.status] || "…"}
-					{m.statusMsg ? ` · ${m.statusMsg}` : ""}
+				<div className={cx("ts-t2", "ts-member-state", ring)} title={m.statusMsg}>
+					{stateText(m)}
 				</div>
 			</div>
-			{rtt != null && (
-				<span className={cx("ts-latency", latencyClass(rtt))} title="Latence avec le serveur">
-					{rtt} ms
-				</span>
-			)}
-			{host && !isMe && (
-				<div className="ts-acts ts-acts-visible">
-					<button className="ts-icon" title="Donner le rôle d'hôte" onClick={async () => (await ask({ title: `Donner le rôle d'hôte à ${m.name} ?`, message: "Il pourra changer les réglages de la salle et retirer des membres. Tu ne seras plus l'hôte.", ok: "Donner", icon: "👑" })) && send({ type: "giveHost", id: m.id })}>
-						{I.crown}
-					</button>
-					<button className="ts-icon" title="Retirer de la salle" onClick={async () => (await ask({ title: `Retirer ${m.name} ?`, message: "Il sera déconnecté de la salle. Il pourra revenir s'il a le code.", ok: "Retirer", danger: true, icon: "🚪" })) && send({ type: "kick", id: m.id })}>
-						✕
-					</button>
-				</div>
-			)}
-		</div>
-	);
-}
-
-function MembersTab() {
-	const st = useStore();
-	const r = st.room!;
-	const ctrl = canControl();
-	const [auto, setAuto] = React.useState(settings.autoFollow);
-	return (
-		<div className="ts-tabbody">
-			<div className="ts-scroll">
-				{r.members.map((m) => (
-					<MemberRow key={m.id} m={m} />
-				))}
-				<div className="ts-section" style={{ marginTop: 18 }}>
-					Mon Tidal
-				</div>
-				<div className="ts-mysync">
-					<Dot s={st.sync} />
-					<span>{(STATUS[st.sync] || st.sync) + (st.syncMsg ? " — " + st.syncMsg : "")}</span>
-				</div>
-				<label className="ts-switch" title="Quand tu changes de morceau, mets pause ou avances dans Tidal, toute la salle suit">
-					<input type="checkbox" checked={auto} disabled={!ctrl} onChange={(e) => setAuto((settings.autoFollow = e.target.checked))} />
-					<span>Mes changements dans Tidal sont suivis par la salle</span>
-				</label>
-				<div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
-					<button className="ts-ghost" onClick={resync}>
-						{I.sync} Me resynchroniser
-					</button>
-					<button className="ts-ghost" title="Envoie le journal de synchro pour qu'on puisse corriger un bug" onClick={sendReport}>
-						🐞 Envoyer un rapport
-					</button>
-				</div>
-				{st.reportId && (
-					<div className="ts-report">
-						Rapport envoyé · code <b>{st.reportId}</b>
-						<button className="ts-chip" onClick={() => copyText(st.reportId!).then((ok) => ok && toast("Code copié", "info"))}>Copier</button>
+			<div className="ts-member-side">
+				{rtt != null && (
+					<span className={cx("ts-latency", latencyClass(rtt))} title="Latence avec le serveur">
+						{rtt} ms
+					</span>
+				)}
+				{host && !isMe && (
+					<div className="ts-row" style={{ gap: 2 }}>
+						<button className="ts-icon" aria-label={`Donner le rôle d'hôte à ${m.name}`} title="Donner le rôle d'hôte" onClick={async () => (await ask({ title: `Donner le rôle d'hôte à ${m.name} ?`, message: "Il pourra changer les réglages de la salle et retirer des membres. Tu ne seras plus l'hôte.", ok: "Donner", icon: "👑" })) && send({ type: "giveHost", id: m.id })}>
+							{I.crown}
+						</button>
+						<button className="ts-icon" aria-label={`Retirer ${m.name}`} title="Retirer de la salle" onClick={async () => (await ask({ title: `Retirer ${m.name} ?`, message: "Il sera déconnecté de la salle. Il pourra revenir s'il a le code.", ok: "Retirer", danger: true, icon: "🚪" })) && send({ type: "kick", id: m.id })}>
+							✕
+						</button>
 					</div>
 				)}
 			</div>
 		</div>
+	);
+}
+
+function MembersTab({ openSettings }: { openSettings: () => void }) {
+	const st = useStore();
+	const r = st.room!;
+	return (
+		<div className="ts-tabbody">
+			<div className="ts-scroll">
+				<div className="ts-section">En train d'écouter</div>
+				<div className="ts-memberlist">
+					{r.members.map((m) => (
+						<MemberRow key={m.id} m={m} />
+					))}
+				</div>
+				<div className="ts-invitecard">
+					<div className="ts-meta">
+						<div className="ts-t1">Invite tes amis</div>
+						<div className="ts-t2">
+							Code <b className="ts-mono">{r.code}</b> ou lien direct
+						</div>
+					</div>
+					<button className="ts-primary" onClick={copyInvite}>
+						Copier le lien
+					</button>
+				</div>
+			</div>
+			<button className="ts-sidefoot" onClick={openSettings}>
+				{Ic.gear(15)} Suivi auto, latence et rapport de bug : menu ⚙
+			</button>
+		</div>
+	);
+}
+
+function MySettings() {
+	const st = useStore();
+	const ctrl = canControl();
+	const [auto, setAuto] = React.useState(settings.autoFollow);
+	const [lat, setLat] = React.useState(settings.seekLatencyMs);
+	return (
+		<>
+			<div className="ts-mysync">
+				<SyncPill />
+			</div>
+			<label className="ts-switch" title="Quand tu changes de morceau, mets pause ou avances dans Tidal, toute la salle suit">
+				<input type="checkbox" checked={auto} disabled={!ctrl} onChange={(e) => setAuto((settings.autoFollow = e.target.checked))} />
+				<span>Mes changements dans Tidal sont suivis par la salle</span>
+			</label>
+			<label htmlFor="ts-lat">Compensation de latence : {lat} ms</label>
+			<input id="ts-lat" type="range" min={0} max={1000} step={50} value={lat} onChange={(e) => setLat((settings.seekLatencyMs = Number(e.target.value)))} />
+			<div className="ts-hint">À augmenter si tu entends toujours le morceau un peu en retard sur les autres.</div>
+			<div className="ts-row" style={{ flexWrap: "wrap", marginTop: 14 }}>
+				<button className="ts-ghost" onClick={resync}>
+					{Ic.sync(15)} Me resynchroniser
+				</button>
+				<button className="ts-ghost" title="Envoie le journal de synchro pour qu'on puisse corriger un bug" onClick={sendReport}>
+					🐞 Envoyer un rapport
+				</button>
+			</div>
+			{st.reportId && (
+				<div className="ts-report">
+					Rapport envoyé · code <b>{st.reportId}</b>
+					<button className="ts-chip" onClick={() => copyText(st.reportId!).then((ok) => ok && toast("Code copié", "info"))}>
+						Copier
+					</button>
+				</div>
+			)}
+		</>
 	);
 }
 
@@ -867,12 +998,28 @@ function SettingsModal({ onClose }: { onClose: () => void }) {
 	const [add, setAdd] = React.useState(r.settings.add);
 	const [mode, setMode] = React.useState(r.settings.queueMode);
 	const [radio, setRadio] = React.useState(!!r.settings.radio);
+	const host = isHost();
+	const [tab, setTab] = React.useState<"me" | "room">("me");
 	const save = () => {
 		send({ type: "settings", name, isPublic, control, add, queueMode: mode, radio, ...(changePw ? { password: pw } : {}) });
 		onClose();
 	};
 	return (
-		<Modal title="Réglages de la salle" onClose={onClose}>
+		<Modal title="Réglages" onClose={onClose}>
+			{host && (
+				<Segmented
+					value={tab}
+					options={[
+						["me", "Moi"],
+						["room", "La salle"],
+					]}
+					onChange={setTab}
+				/>
+			)}
+			{tab === "me" || !host ? (
+				<MySettings />
+			) : (
+				<>
 			<label>Nom</label>
 			<input value={name} onChange={(e) => setName(e.target.value)} maxLength={40} />
 			<label>Visibilité</label>
@@ -933,6 +1080,8 @@ function SettingsModal({ onClose }: { onClose: () => void }) {
 			<button className="ts-primary ts-block" style={{ marginTop: 16 }} onClick={save}>
 				Enregistrer
 			</button>
+				</>
+			)}
 		</Modal>
 	);
 }
@@ -1009,35 +1158,31 @@ function RoomView() {
 		if (tab === "chat" && st.unread) update({ unread: 0 });
 	}, [tab, st.unread]);
 	const upcoming = Math.max(0, r.queue.length - r.current - 1);
-	const style = { "--ts-accent": accent || "#33ffee", "--ts-cover": it?.cover ? `url("${it.cover}")` : "none" } as React.CSSProperties;
+	const style = { "--ts-accent": accent || "#33ffee", "--ts-cover": it?.cover ? `url("${it.cover}")` : "none", "--ts-glow": accent ? accent.replace("rgb(", "rgba(").replace(")", ", .45)") : "rgba(51,255,238,.18)" } as React.CSSProperties;
 	return (
 		<div className="ts-room" style={style}>
 			<div className="ts-backdrop" />
 			<div className="ts-roomhead">
 				<div className="ts-roomtitle">
-					<div className="ts-roomname">
-						{r.name} <span className="ts-vis">{r.isPublic ? `${I.globe} publique` : `${I.lock} privée`}</span>
+					<div>
+						<div className="ts-roomkind">{r.isPublic ? "Salle publique" : "Salle privée"}</div>
+						<div className="ts-roomname">{r.name}</div>
 					</div>
 					<button className="ts-codechip" onClick={copyInvite} title="Copier l'invitation">
-						code <b>{r.code}</b> <span>{I.copy}</span>
+						<span>Code</span> <b>{r.code}</b> {Ic.copy()}
 					</button>
 				</div>
 				<div style={{ flex: 1 }} />
-				<span className="ts-pill">
-					<Dot s={st.conn === "online" ? st.sync : st.conn} />
-					{st.conn === "online" ? STATUS[st.sync] || st.sync : st.connMsg || st.conn}
-				</span>
-				<button className="ts-primary" onClick={copyInvite}>
+				<SyncPill />
+				<button className="ts-primary ts-invite" onClick={copyInvite}>
 					Inviter
 				</button>
 				<button className="ts-ghost ts-discord" onClick={() => setShowDiscord(true)} title="Partager sur Discord">
 					Discord
 				</button>
-				{isHost() && (
-					<button className="ts-ghost" onClick={() => setShowSettings(true)} title="Réglages de la salle">
-						{I.gear} Réglages
-					</button>
-				)}
+				<button className="ts-roundbtn" onClick={() => setShowSettings(true)} aria-label="Réglages" title="Réglages">
+					{Ic.gear()}
+				</button>
 				<button className="ts-ghost" onClick={async () => (await ask({ title: "Quitter la salle ?", message: r.members.length > 1 ? (isHost() ? "Le rôle d'hôte passera automatiquement à quelqu'un d'autre." : "Tu pourras revenir avec le même code.") : "Tu es seul : la salle disparaîtra après un moment.", ok: "Quitter", danger: true, icon: "👋" })) && leave()}>
 					Quitter
 				</button>
@@ -1062,7 +1207,7 @@ function RoomView() {
 					</div>
 					{tab === "queue" && <QueueTab />}
 					{tab === "chat" && <ChatTab />}
-					{tab === "members" && <MembersTab />}
+					{tab === "members" && <MembersTab openSettings={() => setShowSettings(true)} />}
 				</div>
 			</div>
 			{showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}

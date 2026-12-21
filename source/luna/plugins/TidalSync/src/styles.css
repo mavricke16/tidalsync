@@ -275,3 +275,124 @@
 #ts-float .ts-float-logo { color: #33ffee; }
 .ts-report { margin-top: 10px; display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ts-dim, #aaa); background: var(--ts-panel2); border: 1px solid var(--ts-line); border-radius: 10px; padding: 8px 10px; }
 .ts-report b { color: var(--ts-text, #fff); letter-spacing: 2px; font-family: ui-monospace, monospace; }
+
+/* ======================================================================
+   Design v2 : lecteur immersif, couleurs du morceau
+   ====================================================================== */
+.ts-root { font-family: Inter, "Nationale", system-ui, sans-serif; }
+/* Fond : pochette floutée + halos de la couleur du morceau */
+.ts-backdrop { inset: -60px -40px -40px; filter: blur(90px) saturate(1.6) brightness(.55); opacity: .85; mask-image: linear-gradient(to bottom, #000 35%, transparent 95%); }
+.ts-room::before { content: ""; position: absolute; inset: -60px -40px 0; z-index: -1; pointer-events: none; background: radial-gradient(55% 60% at 18% 22%, var(--ts-glow), transparent 65%), radial-gradient(45% 50% at 75% 5%, color-mix(in srgb, var(--ts-accent) 30%, transparent), transparent 70%); transition: background .8s; }
+
+/* En-tête */
+.ts-roomhead { gap: 12px; padding: 16px 0 22px; }
+.ts-roomkind { font-size: 11px; font-weight: 650; letter-spacing: .13em; text-transform: uppercase; color: #a9a9b4; }
+.ts-roomname { font-size: 26px; font-weight: 800; letter-spacing: -.025em; }
+.ts-root .ts-codechip { display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 14px; color: var(--ts-text); background: rgba(255,255,255,.07); border-color: rgba(255,255,255,.14); }
+.ts-codechip span { color: #a9a9b4; }
+.ts-codechip b { font-size: 14px; letter-spacing: .18em; margin: 0; }
+.ts-root .ts-invite { height: 40px; padding: 0 20px; font-weight: 700; }
+.ts-root .ts-roundbtn { width: 40px; height: 40px; padding: 0; display: inline-grid; place-items: center; border-radius: 50%; background: rgba(255,255,255,.06); border-color: rgba(255,255,255,.14); }
+.ts-root .ts-roomhead .ts-ghost { height: 40px; padding: 0 16px; font-weight: 600; }
+
+/* Pastille de synchro */
+.ts-syncpill { display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 14px 0 11px; border-radius: 999px; font-size: 13px; font-weight: 650; border: 1px solid; white-space: nowrap; transition: background .3s, color .3s, border-color .3s; }
+.ts-sp-icon { display: inline-flex; }
+.ts-sp-ok { color: #a7f3d0; background: rgba(52,211,153,.12); border-color: rgba(52,211,153,.35); }
+.ts-sp-load { color: #fed7aa; background: rgba(251,146,60,.12); border-color: rgba(251,146,60,.35); }
+.ts-sp-start { color: #ddd6fe; background: rgba(167,139,250,.14); border-color: rgba(167,139,250,.4); }
+.ts-sp-wait { color: #bae6fd; background: rgba(56,189,248,.12); border-color: rgba(56,189,248,.35); }
+.ts-sp-err { color: #fecaca; background: rgba(248,113,113,.12); border-color: rgba(248,113,113,.38); }
+
+/* Grille */
+.ts-roomgrid { grid-template-columns: minmax(0, 1fr) 400px; gap: 28px; }
+.ts-main { gap: 18px; }
+
+/* Lecteur : ouvert sur le fond, sans cadre */
+.ts-np { display: flex; flex-direction: column; align-items: stretch; gap: 18px; background: transparent; border: 0; padding: 4px 0 0; backdrop-filter: none; }
+.ts-np-top { display: flex; gap: 40px; align-items: flex-end; }
+.ts-np-cover-wrap { width: clamp(220px, 34vh, 420px); }
+.ts-np-cover { border-radius: 20px; box-shadow: 0 30px 80px -10px var(--ts-glow), 0 0 0 1px rgba(255,255,255,.08); font-size: 80px; }
+.ts-np-right { gap: 12px; padding-bottom: 6px; }
+.ts-np-label { display: flex; align-items: center; gap: 10px; font-size: 12px; letter-spacing: .14em; }
+.ts-np-eq { display: inline-flex; align-items: flex-end; gap: 2px; height: 14px; }
+.ts-np-eq i { width: 3px; border-radius: 2px; background: var(--ts-accent); animation: ts-eq2 1s ease-in-out infinite; height: 8px; }
+.ts-np-eq i:nth-child(2) { animation-delay: .2s; } .ts-np-eq i:nth-child(3) { animation-delay: .4s; }
+@keyframes ts-eq2 { 0%, 100% { height: 4px; } 50% { height: 14px; } }
+.ts-np-title { font-size: clamp(36px, 5.2vw, 76px); line-height: 1.02; letter-spacing: -.035em; margin-top: 0; }
+.ts-np-artist { font-size: 22px; font-weight: 500; margin-top: 0; }
+.ts-np-by { margin-top: 2px; font-size: 13px; gap: 10px; }
+.ts-root .ts-np-by .ts-like { margin: 0 0 0 6px; width: 36px; height: 36px; padding: 0; border-radius: 50%; font-size: 17px; display: inline-grid; place-items: center; }
+
+/* Barre de progression épaisse */
+.ts-progress { display: flex; flex-direction: column; align-items: stretch; gap: 8px; margin-top: 10px; font-size: 13px; }
+.ts-bar { flex: none; height: 8px; border-radius: 999px; background: rgba(255,255,255,.12); }
+.ts-bar:hover:not(.ts-locked) { height: 10px; }
+.ts-barfill { border-radius: 999px; }
+.ts-barknob { position: absolute; top: 50%; width: 16px; height: 16px; margin: -8px 0 0 -8px; border-radius: 50%; background: #fff; box-shadow: 0 2px 8px rgba(0,0,0,.5); transition: left .25s linear; }
+.ts-times { display: flex; justify-content: space-between; color: #a9a9b4; font-variant-numeric: tabular-nums; }
+
+/* Contrôles */
+.ts-controls { gap: 16px; margin-top: 0; flex-wrap: wrap; }
+.ts-root .ts-ctl { width: 52px; height: 52px; padding: 0; border-radius: 50%; display: inline-grid; place-items: center; background: rgba(255,255,255,.08); border-color: transparent; color: var(--ts-text); }
+.ts-root .ts-big { width: 72px; height: 72px; display: inline-grid; place-items: center; box-shadow: 0 10px 30px rgba(0,0,0,.4); }
+.ts-ctl-sep { width: 1px; height: 36px; background: rgba(255,255,255,.12); margin: 0 4px; }
+.ts-root .ts-pillbtn { height: 44px; padding: 0 18px; display: inline-flex; align-items: center; gap: 8px; font-weight: 600; background: rgba(255,255,255,.04); border-color: rgba(255,255,255,.16); }
+.ts-reactbar { gap: 8px; margin-top: 0; }
+.ts-root .ts-react-btn { height: 44px; min-width: 52px; font-size: 18px; border-radius: 14px; border: 1px solid rgba(255,255,255,.1); }
+
+/* Barre d'ajout */
+.ts-addbar { border-radius: 18px; background: rgba(18,18,24,.75); padding: 10px; }
+.ts-root .ts-addbar button { height: 44px; border-radius: 12px; padding: 0 18px; font-weight: 650; }
+.ts-root .ts-addbar input:not([type=checkbox]) { height: 44px; border-radius: 12px; }
+
+/* Panneau latéral */
+.ts-side { border-radius: 22px; background: rgba(14,14,19,.78); }
+.ts-root .ts-tabs { padding: 8px; }
+.ts-root .ts-tabs button { height: 40px; border-radius: 12px; font-size: 14px; }
+.ts-root .ts-tabs button.ts-on { background: rgba(255,255,255,.1); font-weight: 700; }
+.ts-num { background: var(--ts-accent); color: #0b0b0e; font-weight: 700; }
+.ts-section { font-size: 12px; letter-spacing: .1em; margin: 16px 8px 8px; }
+.ts-section-row { display: flex; justify-content: space-between; align-items: center; }
+.ts-section-hint { text-transform: none; letter-spacing: 0; font-weight: 500; }
+.ts-nowcard { margin: 12px 4px 4px; padding: 12px; border-radius: 16px; background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.08); display: flex; flex-direction: column; gap: 10px; }
+.ts-nowcard-title { color: var(--ts-accent); font-weight: 700; font-size: 15px; }
+.ts-minibar { height: 3px; border-radius: 999px; background: rgba(255,255,255,.1); overflow: hidden; }
+.ts-minibar div { height: 100%; background: var(--ts-accent); border-radius: 999px; transition: width .5s linear; }
+.ts-track { border-radius: 14px; padding: 8px; }
+.ts-th { border-radius: 9px; }
+.ts-grip { color: #6b6b76; display: inline-flex; cursor: grab; margin-right: -4px; }
+.ts-root .ts-vote { height: 30px; border: 1px solid rgba(255,255,255,.12); border-radius: 999px; opacity: .8; font-weight: 700; }
+
+/* Membres */
+.ts-memberlist { display: flex; flex-direction: column; gap: 10px; padding: 0 4px; }
+.ts-member { gap: 14px; padding: 12px; border-radius: 16px; background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.06); }
+.ts-member:hover { background: rgba(255,255,255,.06); }
+.ts-ring { position: relative; width: 52px; height: 52px; flex: none; border-radius: 50%; display: grid; place-items: center; }
+.ts-ring::before { content: ""; position: absolute; inset: 0; border-radius: 50%; padding: 3px; background: var(--ring, #6b6b78); -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude; }
+.ts-ring-ok { --ring: #34d399; }
+.ts-ring-load { --ring: conic-gradient(#fb923c 0 70%, rgba(255,255,255,.08) 70% 100%); }
+.ts-ring-load::before { animation: ts-spin 1.2s linear infinite; }
+.ts-ring-err { --ring: #f87171; }
+.ts-ring-idle { --ring: #6b6b78; }
+.ts-member-name { display: flex; align-items: center; gap: 6px; font-weight: 700; font-size: 15px; }
+.ts-hostbadge { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: rgba(250,204,21,.16); color: #fde68a; }
+.ts-member-state { font-size: 13px; font-weight: 600; }
+.ts-member-state.ts-ring-ok { color: #6ee7b7; } .ts-member-state.ts-ring-load { color: #fdba74; } .ts-member-state.ts-ring-err { color: #fca5a5; } .ts-member-state.ts-ring-idle { color: var(--ts-muted); }
+.ts-member-side { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.ts-latency { border-radius: 999px; font-weight: 700; padding: 3px 8px; }
+.ts-latency.ts-good { background: rgba(52,211,153,.12); }
+.ts-invitecard { margin: 14px 4px 0; padding: 14px; border-radius: 16px; border: 1px dashed rgba(255,255,255,.16); display: flex; align-items: center; gap: 12px; }
+.ts-mono { font-family: ui-monospace, monospace; letter-spacing: .15em; color: var(--ts-text); }
+.ts-root .ts-sidefoot { display: flex; align-items: center; gap: 10px; width: 100%; padding: 14px 16px; border: 0; border-top: 1px solid var(--ts-line); border-radius: 0; background: transparent; color: var(--ts-muted); font-size: 13px; white-space: normal; text-align: left; }
+.ts-root .ts-sidefoot:hover:not(:disabled) { background: rgba(255,255,255,.04); color: var(--ts-text); }
+.ts-root .ts-modal input[type=range] { width: 100%; accent-color: var(--ts-accent); padding: 0; border: 0; background: transparent; }
+.ts-mysync { padding: 12px 0 0; }
+
+@media (max-width: 1180px) {
+	.ts-np-top { flex-direction: column; align-items: flex-start; }
+	.ts-np-cover-wrap { margin: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+	.ts-np-eq i, .ts-ring-load::before, .ts-eq i, .ts-spin { animation: none; }
+}
