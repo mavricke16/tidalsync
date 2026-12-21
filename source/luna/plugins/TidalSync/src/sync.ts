@@ -47,7 +47,7 @@ export async function trackInfo(mediaItem: MediaItem) {
 		artist: t.artists?.map((a: any) => a.name).join(", ") || t.artist?.name,
 		duration: (mediaItem.duration ?? 0) * 1000,
 		cover,
-		...(t.upload ? { upload: true } : {}),
+		...(t.upload || t.isUpload || t.uploaded || /upload|ugc|user_?upload/i.test(String(t.type ?? t.contentType ?? t.mediaType ?? "")) ? { upload: true } : {}),
 	};
 }
 
@@ -373,6 +373,7 @@ for (const type of Object.keys(QUEUE_ADDS)) {
 // ---- Charger un morceau de la salle dans Tidal ----
 const LOAD_TIMEOUT = 10000;
 const failures = new Map<string, number>(); // uid de la salle -> échecs
+const unreachable = new Map<string, "upload" | "absent">(); // morceaux que ce compte Tidal ne voit pas
 let loadingUid = "";
 async function loadItem(item: { uid: string; id: string; title?: string | null; upload?: boolean; addedBy?: string }, why: string) {
 	if (loading) return;
@@ -382,8 +383,28 @@ async function loadItem(item: { uid: string; id: string; title?: string | null; 
 	log(`chargement ${item.id} « ${item.title ?? "?"} » (${why})`);
 	try {
 		// Tidal ne charge pas un morceau qu'il ne connaît pas encore : on récupère d'abord ses infos
-		const known = await ensureKnown(item.id);
-		if (!known) log(`infos du morceau ${item.id} introuvables`);
+		let known = await ensureKnown(item.id);
+		if (!known) {
+			await sleep(800);
+			known = await ensureKnown(item.id);
+		}
+		if (!known) {
+			// Tidal ne trouve pas ce morceau avec ce compte : morceau importé par quelqu'un d'autre, ou pas disponible dans le pays.
+			// Inutile d'insister (ça bloquait la salle) : on abandonne tout de suite, proprement.
+			log(`infos du morceau ${item.id} introuvables : pas accessible avec ce compte`);
+			unreachable.set(item.uid, item.upload || /\s-\s/.test(item.title ?? "") ? "upload" : "absent");
+			failures.set(item.uid, 3);
+			if (PlayState.playing) self(() => PlayState.pause());
+			const w = (state.room as any)?.waiting;
+			if (w?.uid === item.uid) send({ type: "ready", uid: item.uid }); // la salle ne nous attend pas
+			const who = item.addedBy ?? "la personne qui l'a ajouté";
+			toast(
+				unreachable.get(item.uid) === "upload"
+					? `« ${item.title ?? "Ce morceau"} » est sûrement un morceau importé par ${who} : Tidal ne le rend pas accessible aux autres comptes. Tu reprendras au morceau suivant.`
+					: `« ${item.title ?? "Ce morceau"} » n'est pas disponible avec ton compte Tidal. Tu reprendras au morceau suivant.`,
+			);
+			return;
+		}
 		const playId = await resolvePlayId(item.id);
 		const id = asItemId(playId);
 		const q = pq();
@@ -609,6 +630,7 @@ export function resync() {
 	for (const k of Object.keys(last)) delete last[k];
 	reported.clear();
 	failures.clear();
+	unreachable.clear();
 	userIntentAt = 0;
 	pendingGesture = null;
 	trackIntent = null;
@@ -767,7 +789,17 @@ async function tick() {
 			const onNext = (loaded && nextItem && loaded.roomUid === nextItem.uid) || sameTrack(local.trackId, nextItem);
 			if (r.playing && dur > 0 && exp > dur - 6000 && exp < dur + 5000 && (onNext || exp > dur - 2500)) return report("syncing", "Morceau suivant…");
 			const fails = failures.get(item.uid) ?? 0;
-			if (fails >= 3 && !forceResync) return report("error", "Impossible de lire ce morceau ici · « Me resynchroniser » pour réessayer");
+			if (fails >= 3 && !forceResync) {
+				const why = unreachable.get(item.uid);
+				if (why) {
+					// Le morceau n'existe pas pour nous : on attend en silence le suivant, et on ne bloque pas un départ synchronisé
+					const w = (r as any).waiting;
+					if (w?.uid === item.uid && readySent !== w.uid) { readySent = w.uid; send({ type: "ready", uid: w.uid }); }
+					if (local.playing) await act("unreachPause", 3000, () => self(() => PlayState.pause()));
+					return report("error", why === "upload" ? "Morceau importé par un autre : pas accessible avec ton compte" : "Morceau pas disponible avec ton compte");
+				}
+				return report("error", "Impossible de lire ce morceau ici · « Me resynchroniser » pour réessayer");
+			}
 			if (ago("load") < (fails ? 4000 : 1000) && !forceResync) return report("syncing", "Changement de morceau…");
 			last.load = Date.now();
 			forceResync = false;
