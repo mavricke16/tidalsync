@@ -223,11 +223,9 @@ function matches(item: { uid: string; id: string; title?: string | null; duratio
 	if (loaded && loaded.roomUid === item.uid && loaded.elementUid && el?.uid === loaded.elementUid) return true;
 	const id = local.trackId;
 	if (!id) return false;
-	let ok = id === item.id || alias.get(id) === item.id;
-	if (!ok && local.title && item.title && norm(local.title) && norm(local.title) === norm(item.title) && (!item.duration || !local.duration || Math.abs(item.duration - local.duration) < 4000)) {
-		alias.set(id, item.id);
-		ok = true;
-	}
+	// Même numéro, ou numéro appris quand Tidal a chargé NOTRE élément sous un autre numéro.
+	// (Plus de reconnaissance par le titre : un autre morceau du même nom lancé dans Tidal était pris pour celui de la salle.)
+	const ok = id === item.id || alias.get(id) === item.id;
 	if (ok) loaded = { roomUid: item.uid, roomId: item.id, elementUid: el?.uid };
 	return ok;
 }
@@ -532,14 +530,28 @@ export function resync() {
 	toast("Resynchronisation…", "info");
 }
 
+let lastStatusSent = 0;
+let lastStatusText = "";
+let statusTimer: ReturnType<typeof setTimeout> | null = null;
 function report(sync: string, syncMsg = "") {
-	update({ sync, syncMsg });
-	const key = sync + syncMsg + state.follow;
-	if (key !== lastStatus) {
-		lastStatus = key;
-		if (!syncMsg.startsWith("Écart")) log(`état: ${sync} ${syncMsg}`);
-		send({ type: "status", status: sync, msg: syncMsg, follow: state.follow });
-	}
+	if (state.sync !== sync || state.syncMsg !== syncMsg) update({ sync, syncMsg });
+	// Les chiffres (écart, recalage) changent tout le temps : ils ne comptent pas comme un nouvel état
+	const key = sync + syncMsg.replace(/-?[\d.,]+/g, "#");
+	const changed = key !== lastStatus;
+	if (changed && !syncMsg.startsWith("Écart") && !syncMsg.startsWith("Recalage")) log(`état: ${sync} ${syncMsg}`);
+	if (changed && syncMsg.startsWith("Recalage")) log(`état: ${sync} ${syncMsg}`);
+	lastStatus = key;
+	const text = sync + "|" + syncMsg;
+	if (text === lastStatusText) return;
+	// Envoyé au serveur au plus une fois par seconde (sinon : serveur → état → nouvelle vérification → statut… en boucle)
+	const sendNow = () => {
+		statusTimer = null;
+		lastStatusSent = Date.now();
+		lastStatusText = state.sync + "|" + state.syncMsg;
+		send({ type: "status", status: state.sync, msg: state.syncMsg, follow: false });
+	};
+	if (changed && Date.now() - lastStatusSent > 300) sendNow();
+	else if (!statusTimer) statusTimer = setTimeout(sendNow, Math.max(0, 1000 - (Date.now() - lastStatusSent)));
 }
 
 async function act(key: string, cooldown: number, fn: () => unknown) {
