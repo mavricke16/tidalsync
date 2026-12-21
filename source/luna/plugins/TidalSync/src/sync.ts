@@ -221,8 +221,11 @@ const norm = (t?: string | null) => (t ?? "").toLowerCase().replace(/\(.*?\)|\[.
 function matches(item: { uid: string; id: string; title?: string | null; duration?: number | null } | undefined | null, local: Local): boolean {
 	if (!item) return false;
 	const el = currentEl();
-	if (loaded && loaded.roomUid === item.uid && loaded.elementUid && el?.uid === loaded.elementUid) return true;
 	const id = local.trackId;
+	// Notre élément est toujours le courant dans la file de Tidal… mais seulement si Tidal joue bien ce morceau-là.
+	// (Quand on lance un titre dans Tidal, le morceau change avant la file : sans ce contrôle, on recalait le nouveau morceau.)
+	const sameId = !id || id === item.id || alias.get(id) === item.id || id === playIdOf.get(item.id) || (el && String(el.mediaItemId) === id);
+	if (loaded && loaded.roomUid === item.uid && loaded.elementUid && el?.uid === loaded.elementUid && sameId) return true;
 	if (!id) return false;
 	// Même numéro, ou numéro appris quand Tidal a chargé NOTRE élément sous un autre numéro.
 	// (Plus de reconnaissance par le titre : un autre morceau du même nom lancé dans Tidal était pris pour celui de la salle.)
@@ -709,7 +712,13 @@ async function tick() {
 					log(`changement envoyé à la salle : ${intentFresh.productId}`);
 				}
 				return report("synced", "Ton changement est envoyé à la salle");
-			} else trackIntent = null;
+			} else {
+				trackIntent = null;
+				if (Date.now() - deniedToastAt > 8000) {
+					deniedToastAt = Date.now();
+					toast("Ton morceau n'est pas envoyé à la salle : « Mes changements dans Tidal sont suivis » est désactivé dans ⚙. Utilise clic droit → « TidalSync : jouer maintenant ».");
+				}
+			}
 		}
 
 		if (!item) {
@@ -811,6 +820,8 @@ async function tick() {
 		const drift = local.position - exp;
 		if (!r.playing && local.position < 500) return report("synced", "En pause");
 		// Début de morceau : on se cale finement (le morceau est déjà chargé grâce à l'attente de départ)
+		// Morceau qui vient de changer dans Tidal : on attend que tout soit en place avant de recaler
+		if (Date.now() - trackChangedAt < 1200 || Date.now() - lastTransitionAt < 1200) return report("syncing", "Calage…");
 		const tolerance = exp < 8000 ? 450 : Date.now() - trackChangedAt < 4000 ? 2000 : 900;
 		if (Math.abs(drift) > tolerance && (!dur || exp < dur - 2500)) {
 			report("syncing", `Recalage (${(drift / 1000).toFixed(1)} s)`);

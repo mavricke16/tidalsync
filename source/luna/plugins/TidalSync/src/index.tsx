@@ -64,6 +64,7 @@ ContextMenu.onOpen(unloads, async ({ event, contextMenu }) => {
 try {
 const addButton = ContextMenu.addButton(unloads);
 const nextButton = ContextMenu.addButton(unloads);
+const nowButton = ContextMenu.addButton(unloads);
 ContextMenu.onMediaItem(unloads, async ({ mediaCollection, contextMenu }) => {
 	if (!state.room) return;
 	const count = await mediaCollection.count();
@@ -81,8 +82,20 @@ ContextMenu.onMediaItem(unloads, async ({ mediaCollection, contextMenu }) => {
 	};
 	addButton.text = `TidalSync : ajouter ${label}`;
 	addButton.onClick(run("add", addButton));
+	nowButton.text = count > 1 ? `TidalSync : jouer maintenant (${count} morceaux)` : "TidalSync : jouer maintenant";
+	nowButton.onClick(async () => {
+		nowButton.text = "TidalSync : envoi…";
+		try {
+			const tracks = await collectTracks(mediaCollection as any);
+			if (tracks.length) send({ type: "playNow", track: tracks[0], pos: 0, playing: true, ...(tracks.length > 1 ? { rest: tracks.slice(1, 101) } : {}) });
+		} catch (e) {
+			trace.err.withContext("contextMenu")(e);
+		}
+		redux.actions["contextMenu/CLOSE"]();
+	});
 	nextButton.text = count > 1 ? `TidalSync : lire ces ${count} morceaux juste après` : "TidalSync : lire juste après";
 	nextButton.onClick(run("addNext", nextButton));
+	await nowButton.show(contextMenu);
 	await addButton.show(contextMenu);
 	if (!(mediaCollection instanceof Playlist) || count <= 50) await nextButton.show(contextMenu);
 });
