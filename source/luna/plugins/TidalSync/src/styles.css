@@ -423,3 +423,14 @@ body.ts-dragging, body.ts-dragging * { cursor: grabbing !important; user-select:
 .ts-scalectl { margin-top: 12px; }
 .ts-root .ts-scalectl input[type=range] { flex: 1; }
 .ts-root .ts-scalectl .ts-icon { width: 36px; height: 32px; font-weight: 700; }
+
+/* ---- Style du titre selon l'ambiance de la pochette ---- */
+.ts-np-title.ts-tt { transition: opacity .3s; }
+.ts-tt-elegant { font-family: "TS Serif", Georgia, "Times New Roman", serif; font-style: italic; font-weight: 400 !important; letter-spacing: -.01em; }
+.ts-tt-impact { font-family: "TS Anton", Impact, "Arial Narrow", sans-serif; font-weight: 400 !important; text-transform: uppercase; letter-spacing: .005em; line-height: .95; }
+.ts-tt-doux { font-family: "TS Fredoka", "Segoe UI", sans-serif; font-weight: 600 !important; letter-spacing: -.01em; color: color-mix(in srgb, var(--ts-t1) 22%, #fff); }
+.ts-tt-pop { font-family: "TS Bricolage", "Segoe UI Black", "Arial Black", sans-serif; font-weight: 800 !important; background: linear-gradient(90deg, var(--ts-t1), var(--ts-t2) 55%, var(--ts-t3)); -webkit-background-clip: text; background-clip: text; color: transparent; padding-bottom: .06em; }
+.ts-tt-retro { font-family: "TS Typewriter", "Courier New", monospace; font-weight: 400 !important; letter-spacing: 0; font-size: calc(clamp(34px, 4.2vw, 72px) * .82); color: #efe3c8; }
+.ts-tt-neon { font-family: "TS Righteous", "Segoe UI", sans-serif; font-weight: 400 !important; letter-spacing: 0; color: color-mix(in srgb, var(--ts-glow2) 25%, #fff); text-shadow: 0 0 12px color-mix(in srgb, var(--ts-glow2) 80%, transparent), 0 0 30px color-mix(in srgb, var(--ts-glow2) 55%, transparent); }
+.ts-tt-brut { font-family: "TS Archivo", "Arial Black", sans-serif; font-weight: 400 !important; letter-spacing: -.04em; }
+.ts-tt-aerien { font-family: "TS Space", "Segoe UI Light", sans-serif; font-weight: 300 !important; text-transform: uppercase; letter-spacing: .12em; font-size: calc(clamp(34px, 4.2vw, 72px) * .8); }

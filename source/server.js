@@ -559,6 +559,12 @@ setInterval(() => {
 
 // Le serveur distribue aussi le plugin TidaLuna : https://ton-serveur/luna/store.json
 const LUNA_FILES = globalThis.__TS_LUNA || loadLunaFiles();
+// Polices du « style du titre selon la pochette » (chargées par le plugin, Tidal bloquant les polices externes)
+const FONTS = (() => {
+  if (globalThis.__TS_FONTS) return Object.fromEntries(Object.entries(globalThis.__TS_FONTS).map(([k, v]) => [k, Buffer.from(v, 'base64')]));
+  const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fonts');
+  try { return Object.fromEntries(fs.readdirSync(dir).filter((f) => f.endsWith('.woff2')).map((f) => [f, fs.readFileSync(path.join(dir, f))])); } catch { return {}; }
+})();
 function loadLunaFiles() {
   const out = {};
   try {
@@ -571,6 +577,12 @@ const reports = new Map();
 const CORS = { 'access-control-allow-origin': '*', 'cache-control': 'no-cache' };
 const server = http.createServer((req, res) => {
   const p = new URL(req.url, 'http://x').pathname.replace(/\/+$/, '');
+  if (p.startsWith('/fonts/')) {
+    const body = FONTS[p.slice(7)];
+    if (!body) { res.writeHead(404, CORS); return res.end('Introuvable'); }
+    res.writeHead(200, { ...CORS, 'content-type': 'font/woff2', 'cache-control': 'public, max-age=604800' });
+    return res.end(body);
+  }
   if (p.startsWith('/luna')) {
     const f = p.slice(6) || 'store.json';
     const body = LUNA_FILES[f];

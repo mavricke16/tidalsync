@@ -6,7 +6,7 @@ REPO=/home/claude/tidalsync
 MSG="${1:-Mise à jour TidalSync}"
 cd "$ROOT/luna" && pnpm run build >/dev/null
 cd "$ROOT"
-node -e "const fs=require('fs');const d='luna/dist/';const o={};for(const f of ['store.json','TidalSync.json','TidalSync.mjs'])o[f]=fs.readFileSync(d+f,'utf8');fs.writeFileSync('build/luna-embed.js','globalThis.__TS_LUNA='+JSON.stringify(o)+';')"
+node -e "const fs=require('fs');const d='luna/dist/';const o={};for(const f of ['store.json','TidalSync.json','TidalSync.mjs'])o[f]=fs.readFileSync(d+f,'utf8');const F={};for(const f of fs.readdirSync('fonts'))if(f.endsWith('.woff2'))F[f]=fs.readFileSync('fonts/'+f).toString('base64');fs.writeFileSync('build/luna-embed.js','globalThis.__TS_LUNA='+JSON.stringify(o)+';globalThis.__TS_FONTS='+JSON.stringify(F)+';')"
 npx esbuild build/server-entry.js --bundle --platform=node --format=cjs --target=node20 --outfile="$REPO/server.cjs" --log-level=error
 # Code source complet (sans les dépendances ni les fichiers générés)
 rm -rf "$REPO/source" && mkdir -p "$REPO/source"

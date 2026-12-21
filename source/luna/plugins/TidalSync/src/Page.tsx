@@ -1,7 +1,7 @@
 import React from "react";
 
 import { copyInvite, copyText, createRoom, joinRoom, leave, refreshRooms, send, sendReport, tidalProfileName } from "./connection";
-import { DEFAULT_SERVER, settings, setUiScale, UI_SCALE_EVENT } from "./settings";
+import { DEFAULT_SERVER, settings, setUiScale, UI_SCALE_EVENT, setCoverTitleStyle, TITLE_STYLE_EVENT } from "./settings";
 import {
 	ask,
 	canAdd,
@@ -23,6 +23,7 @@ import {
 	type RoomSummary,
 } from "./store";
 import { isWebhook, setDiscordAccent, shareInvite } from "./discord";
+import { coverLook, loadTitleFont, type CoverLook } from "./coverStyle";
 import { addCurrent, addFromLink, resync } from "./sync";
 import { addFavorite, saveAsPlaylist } from "./tidalActions";
 
@@ -434,12 +435,43 @@ function LikeButton({ trackId }: { trackId: string }) {
 	);
 }
 
+// Style du titre selon la pochette (désactivable dans ⚙)
+function useCoverLook(src?: string | null) {
+	const [on, setOn] = React.useState(settings.coverTitleStyle !== false);
+	const [look, setLook] = React.useState<CoverLook | null>(null);
+	const [fontReady, setFontReady] = React.useState(false);
+	React.useEffect(() => {
+		const f = () => setOn(settings.coverTitleStyle !== false);
+		window.addEventListener(TITLE_STYLE_EVENT, f);
+		return () => window.removeEventListener(TITLE_STYLE_EVENT, f);
+	}, []);
+	React.useEffect(() => {
+		let alive = true;
+		setLook(null);
+		setFontReady(false);
+		if (!on || !src) return;
+		coverLook(src).then((l) => {
+			if (!alive || !l) return;
+			setLook(l);
+			loadTitleFont(l.style).then(() => alive && setFontReady(true));
+		});
+		return () => {
+			alive = false;
+		};
+	}, [src, on]);
+	return on ? look && { ...look, fontReady } : null;
+}
+
 function NowPlaying() {
 	const st = useStore();
 	const r = st.room!;
 	const it = currentItem();
 	const ctrl = canControl();
 	const dur = it?.duration || (st.local?.trackId === it?.id ? st.local?.duration : 0) || 0;
+	const look = useCoverLook(it?.cover);
+	const titleStyle = look
+		? ({ "--ts-t1": look.colors[0] ?? "#fff", "--ts-t2": look.colors[1] ?? look.colors[0] ?? "#fff", "--ts-t3": look.colors[2] ?? look.colors[1] ?? look.colors[0] ?? "#fff", "--ts-glow2": look.glow } as React.CSSProperties)
+		: undefined;
 	return (
 		<div className="ts-np">
 			<div className="ts-np-top">
@@ -461,7 +493,7 @@ function NowPlaying() {
 						{r.playing ? "En lecture" : it ? "En pause" : ""}
 						{it?.upload && <span className="ts-tag ts-tag-upload">upload</span>}
 					</div>
-					<div className="ts-np-title">{it ? it.title || `Morceau ${it.id}` : r.ended ? "File terminée" : "Rien en cours"}</div>
+					<div className={cx("ts-np-title", look && `ts-tt ts-tt-${look.style}`, look?.fontReady && "ts-tt-ready")} style={titleStyle} data-title-style={look?.style}>{it ? it.title || `Morceau ${it.id}` : r.ended ? "File terminée" : "Rien en cours"}</div>
 					<div className="ts-np-artist">{it ? it.artist || "" : "Clic droit sur un titre dans Tidal → « TidalSync : ajouter »"}</div>
 					{it && (
 						<div className="ts-np-by">
@@ -1016,6 +1048,23 @@ function UiScaleControl() {
 	);
 }
 
+function TitleStyleSwitch() {
+	const [on, setOn] = React.useState(settings.coverTitleStyle !== false);
+	return (
+		<label className="ts-switch" title="La police du titre change selon l'ambiance de la pochette (sombre, pastel, colorée, rétro…)">
+			<input
+				type="checkbox"
+				checked={on}
+				onChange={(e) => {
+					setCoverTitleStyle(e.target.checked);
+					setOn(e.target.checked);
+				}}
+			/>
+			<span>Style du titre selon la pochette</span>
+		</label>
+	);
+}
+
 function MySettings() {
 	const st = useStore();
 	const ctrl = canControl();
@@ -1027,6 +1076,7 @@ function MySettings() {
 				<SyncPill />
 			</div>
 			<UiScaleControl />
+			<TitleStyleSwitch />
 			<label className="ts-switch" title="Quand tu changes de morceau, mets pause ou avances dans Tidal, toute la salle suit">
 				<input type="checkbox" checked={auto} disabled={!ctrl} onChange={(e) => setAuto((settings.autoFollow = e.target.checked))} />
 				<span>Mes changements dans Tidal sont suivis par la salle</span>

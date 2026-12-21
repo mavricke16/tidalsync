@@ -1,0 +1,3 @@
+Polices utilisées par TidalSync (style du titre selon la pochette), sous-ensemble latin, via Fontsource.
+Anton, Archivo Black, Bricolage Grotesque, DM Serif Display, Fredoka, Righteous, Space Grotesk : SIL Open Font License 1.1.
+Special Elite : Apache License 2.0.

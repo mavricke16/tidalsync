@@ -17,6 +17,7 @@ const DEFAULTS = {
 	discordWebhook: "",
 	discordAutoPost: false,
 	uiScale: 100,
+	coverTitleStyle: true,
 	lastSnapshot: null as any,
 };
 
@@ -27,7 +28,7 @@ if (!settings.serverUrl) settings.serverUrl = DEFAULT_SERVER;
 // Les réglages sont rangés par Luna ; en plus, on en garde une copie dans le stockage local de Tidal.
 // Si, après une mise à jour du plugin, un réglage est revenu à sa valeur par défaut, on remet celle de la personne.
 const BACKUP_KEY = "TidalSync.settings.backup.v1";
-const KEPT = ["serverUrl", "name", "lastCode", "lastPassword", "recent", "autoJoin", "seekLatencyMs", "showFloatingButton", "autoFollow", "discordWebhook", "discordAutoPost", "uiScale"] as const;
+const KEPT = ["serverUrl", "name", "lastCode", "lastPassword", "recent", "autoJoin", "seekLatencyMs", "showFloatingButton", "autoFollow", "discordWebhook", "discordAutoPost", "uiScale", "coverTitleStyle"] as const;
 type KeptKey = (typeof KEPT)[number];
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const snapshot = () => JSON.stringify(Object.fromEntries(KEPT.map((k) => [k, (settings as any)[k]])));
@@ -69,4 +70,10 @@ export const UI_SCALE_EVENT = "tidalsync:uiscale";
 export function setUiScale(v: number) {
 	settings.uiScale = Math.max(60, Math.min(160, Math.round(v / 5) * 5));
 	window.dispatchEvent(new Event(UI_SCALE_EVENT));
+}
+
+export const TITLE_STYLE_EVENT = "tidalsync:titlestyle";
+export function setCoverTitleStyle(on: boolean) {
+	settings.coverTitleStyle = on;
+	window.dispatchEvent(new Event(TITLE_STYLE_EVENT));
 }
