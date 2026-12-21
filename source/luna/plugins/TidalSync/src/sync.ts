@@ -278,6 +278,16 @@ for (const type of CONTROL_ACTIONS) {
 		trace.err.withContext("intercept " + type)(e);
 	}
 }
+// Un clic sur un titre, « suivant », « précédent » fait par la personne dans Tidal passe par ces commandes.
+// (Un remplacement par RealMax, lui, n'en envoie aucune : c'est ce qui permet de les distinguer.)
+let lastUserPlayAt = 0;
+for (const type of ["playQueue/ADD_NOW", "playQueue/MOVE_NEXT", "playQueue/MOVE_PREVIOUS", "playQueue/MOVE_TO", "playQueue/ADD_TRACK_LIST_TO_PLAY_QUEUE"]) {
+	try {
+		redux.intercept(type as any, unloads, () => {
+			if (!selfFlag && !loading) lastUserPlayAt = Date.now();
+		});
+	} catch {}
+}
 // Transitions : Tidal vient de charger un élément de sa file
 try {
 	redux.intercept("playbackControls/MEDIA_PRODUCT_TRANSITION" as any, unloads, (p: any) => void onTransition(p));
@@ -310,7 +320,7 @@ function onTransition(p: any) {
 	}
 	if (!state.room || !productId) return;
 	// Juste après le début d'un morceau de la salle, avec RealMax : peut-être un remplacement par la meilleure version
-	if (ref && Date.now() - lastOwnedAt < 25000) {
+	if (ref && Date.now() - lastOwnedAt < 25000 && Date.now() - lastUserPlayAt > 4000) {
 		swapCandidate = { ref, productId, at: Date.now() };
 		return;
 	}
