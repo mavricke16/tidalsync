@@ -211,7 +211,7 @@ const quiet = () => loading || Date.now() < settleUntil;
 // Éléments de la file de Tidal ajoutés par TidalSync -> morceau de la salle (uid) correspondant
 const owned = new Map<string, { roomUid: string; roomId: string }>();
 // Élément de Tidal qui joue le morceau actuel de la salle
-let loaded: { roomUid: string; roomId: string; elementUid?: string } | null = null;
+let loaded: { roomUid: string; roomId: string; elementUid?: string; playedId?: string } | null = null;
 // Prochain morceau de la salle déjà préparé dans la file de Tidal (enchaînement sans coupure)
 let prepared: { roomUid: string; roomId: string; elementUid?: string } | null = null;
 // Même titre sous un autre numéro (autre version, autre pays, RealMax...)
@@ -225,7 +225,12 @@ function matches(item: { uid: string; id: string; title?: string | null; duratio
 	// Notre élément est toujours le courant dans la file de Tidal… mais seulement si Tidal joue bien ce morceau-là.
 	// (Quand on lance un titre dans Tidal, le morceau change avant la file : sans ce contrôle, on recalait le nouveau morceau.)
 	const sameId = !id || id === item.id || alias.get(id) === item.id || id === playIdOf.get(item.id) || (el && String(el.mediaItemId) === id);
-	if (loaded && loaded.roomUid === item.uid && loaded.elementUid && el?.uid === loaded.elementUid && sameId) return true;
+	if (loaded && loaded.roomUid === item.uid && loaded.elementUid && el?.uid === loaded.elementUid) {
+		// Le numéro que Tidal joue pour notre élément est appris au premier passage (Tidal peut jouer une autre version du titre).
+		// Ensuite, un autre numéro = la personne a lancé autre chose dans Tidal.
+		if (id && !loaded.playedId) loaded.playedId = id;
+		if (sameId || id === loaded.playedId) return true;
+	}
 	if (!id) return false;
 	// Même numéro, ou numéro appris quand Tidal a chargé NOTRE élément sous un autre numéro.
 	// (Plus de reconnaissance par le titre : un autre morceau du même nom lancé dans Tidal était pris pour celui de la salle.)
