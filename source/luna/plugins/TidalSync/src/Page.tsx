@@ -22,7 +22,7 @@ import {
 	type Member,
 	type RoomSummary,
 } from "./store";
-import { isWebhook, shareInvite } from "./discord";
+import { isWebhook, setDiscordAccent, shareInvite } from "./discord";
 import { addCurrent, addFromLink, resync } from "./sync";
 import { addFavorite, saveAsPlaylist } from "./tidalActions";
 
@@ -1125,9 +1125,8 @@ function DiscordModal({ onClose }: { onClose: () => void }) {
 						onClick={async () => {
 							setBusy(true);
 							try {
-								await shareInvite();
-								toast("Invitation postée sur Discord !", "info");
-								onClose();
+								const res = await shareInvite();
+								if (res.ok) onClose();
 							} catch {
 								toast("Impossible de poster sur Discord. Vérifie l'URL du webhook.");
 							}
@@ -1151,6 +1150,7 @@ function RoomView() {
 	const r = st.room!;
 	const it = currentItem();
 	const accent = useAccent(it?.cover);
+	React.useEffect(() => setDiscordAccent(accent ?? undefined), [accent]);
 	const [tab, setTab] = React.useState<"queue" | "chat" | "members">("queue");
 	const [showSettings, setShowSettings] = React.useState(false);
 	const [showDiscord, setShowDiscord] = React.useState(false);

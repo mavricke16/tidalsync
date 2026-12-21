@@ -11,6 +11,7 @@ import { WebSocketServer } from 'ws';
 import { randomUUID, randomInt } from 'node:crypto';
 import { tidalApi } from './lib/tidalApi.js';
 import { installGuard } from './lib/guard.js';
+import * as discord from './lib/discord.js';
 const guard = installGuard('TidalSync-Serveur');
 
 const PORT = Number(process.env.PORT || 8787);
@@ -264,7 +265,7 @@ async function handle(ws, member, roomRef, msg) {
   }
 
   // Journal de la salle (pour les rapports de bug) : qui envoie quoi, et quand
-  if (!['status', 'ping', 'chat', 'react', 'report', 'search', 'listRooms', 'ready'].includes(msg.type)) {
+  if (!['status', 'ping', 'chat', 'react', 'report', 'search', 'listRooms', 'ready', 'discord'].includes(msg.type)) {
     const brief = msg.type === 'seek' ? ` ${Math.round(msg.pos)}ms` : msg.track ? ` ${msg.track.id}` : msg.tracks ? ` ${msg.tracks.length} morceau(x)` : '';
     (r.log ??= []).push(`${new Date().toISOString().slice(11, 23)} ${member.name}: ${msg.type}${brief}`);
     if (r.log.length > 300) r.log.splice(0, r.log.length - 300);
@@ -453,6 +454,25 @@ async function handle(ws, member, roomRef, msg) {
       return pushState(r);
     }
 
+    case 'discord': {
+      // Envoi d'un message Discord par le serveur (nouvelles tentatives, anti-doublon, erreurs remontées au plugin)
+      const kind = msg.kind === 'invite' ? 'invite' : 'now';
+      const it = r.queue[r.current];
+      const key = `${String(msg.webhook || '').slice(-12)}:${kind === 'now' ? it?.uid : 'invite'}`;
+      r.discordSent ??= new Map();
+      const last = r.discordSent.get(key) || 0;
+      const reply = (out) => send(ws, { type: 'discordResult', id: msg.id, kind, ...out });
+      if (kind === 'now' && last) return reply({ ok: true, skipped: true }); // déjà publié (même si l'hôte a changé)
+      if (kind === 'invite' && now() - last < 15000) return reply({ ok: false, error: 'Invitation déjà envoyée il y a quelques secondes' });
+      r.discordSent.set(key, now());
+      if (r.discordSent.size > 200) r.discordSent.delete(r.discordSent.keys().next().value);
+      discord.sendToDiscord(r, { kind, webhook: msg.webhook, accent: msg.accent }).then((out) => {
+        if (!out.ok) r.discordSent.delete(key);
+        reply(out);
+      });
+      return;
+    }
+
     case 'react': {
       if (!REACTIONS.includes(msg.emoji)) return;
       if (now() - (member.lastReact || 0) < 250) return; member.lastReact = now();
@@ -557,6 +577,12 @@ const server = http.createServer((req, res) => {
     if (!body) { res.writeHead(404, CORS); return res.end('Introuvable'); }
     res.writeHead(200, { ...CORS, 'content-type': f.endsWith('.mjs') ? 'text/javascript; charset=utf-8' : 'application/json; charset=utf-8' });
     return res.end(body);
+  }
+  const jm = p.match(/^\/join(?:\/([A-Z0-9]{4}))?$/i);
+  if (jm || p === '/install') {
+    const code = jm?.[1]?.toUpperCase() || '';
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    return res.end(discord.joinPage(code ? rooms.get(code) : null, code));
   }
   const rep = p.match(/^\/debug\/report\/([A-Z0-9]{6})$/i);
   if (rep) {

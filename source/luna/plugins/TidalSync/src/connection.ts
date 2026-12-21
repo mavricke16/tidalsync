@@ -2,7 +2,7 @@ import { redux, safeInterval, safeTimeout } from "@luna/lib";
 
 import { trace, unloads } from "./index.safe";
 import { DEFAULT_SERVER, settings } from "./settings";
-import { postNowPlaying } from "./discord";
+import { onDiscordResult, postNowPlaying } from "./discord";
 import { domNotify, pageOpen } from "./notify";
 import { colorFor, currentItem, mentionsMe, serverNow, state, toast, update, updateLobby } from "./store";
 import { trackRadio } from "./tidalActions";
@@ -132,7 +132,7 @@ function onMessage(m: any) {
 			}
 			takeSnapshot();
 			// Publication automatique du morceau en cours sur Discord (par l'hôte seulement)
-			if (m.room?.hostId === state.you && settings.discordAutoPost && settings.discordWebhook && currentItem()) postNowPlaying().catch(() => {});
+			if (m.room?.hostId === state.you && settings.discordAutoPost && settings.discordWebhook && currentItem()) postNowPlaying();
 			return;
 		}
 		case "radioNeeded": {
@@ -161,6 +161,9 @@ function onMessage(m: any) {
 			update({ reactions: [...state.reactions.filter((x) => Date.now() - x.t < 3000), r] });
 			return;
 		}
+		case "discordResult":
+			onDiscordResult(m);
+			return;
 		case "reportSaved":
 			update({ reportId: String(m.id || "") });
 			toast(`Rapport envoyé · code ${m.id}`, "info");
