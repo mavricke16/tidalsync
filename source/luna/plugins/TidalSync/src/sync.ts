@@ -385,7 +385,26 @@ async function loadItem(item: { uid: string; id: string; title?: string | null; 
 			self(() => A()["playQueue/MOVE_TO"](ourIdx));
 		}
 		prepared = null;
-		const t = await confirmed;
+		// Tidal à l'arrêt (rien en cours) : il met le morceau dans la file sans le charger. On le relance par étapes.
+		const ourIndex = () => (pq().elements ?? []).findIndex((e: any) => e && owned.get(e.uid)?.roomUid === item.uid);
+		const within = (ms: number) => Promise.race([confirmed, sleep(ms).then(() => undefined)]);
+		let t = await within(1500);
+		if (!t) {
+			log("Tidal n'a pas chargé le morceau, relance : lecture");
+			self(() => {
+				const i = ourIndex();
+				if (i >= 0 && i !== (pq().currentIndex ?? -1)) A()["playQueue/MOVE_TO"](i);
+				PlayState.play();
+			});
+			t = await within(2000);
+		}
+		if (!t) {
+			log("toujours rien, relance : lire maintenant");
+			const known = new Set<string>((pq().elements ?? []).map((e: any) => e?.uid));
+			self(() => A()["playQueue/ADD_NOW"]({ context: { type: "UNKNOWN" }, mediaItemIds: [id], fromIndex: 0, overwritePlayQueue: true }));
+			for (const e of pq().elements ?? []) if (e && !known.has(e.uid) && String(e.mediaItemId) === String(item.id)) owned.set(e.uid, { roomUid: item.uid, roomId: item.id });
+			t = await within(LOAD_TIMEOUT - 3500);
+		}
 		const el = currentEl();
 		const elementUid: string | undefined = t?.mediaProduct?.referenceId ?? el?.uid ?? added;
 		if (!t) {
