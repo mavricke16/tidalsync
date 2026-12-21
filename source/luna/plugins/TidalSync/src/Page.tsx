@@ -1260,10 +1260,42 @@ function Toast() {
 	return visible && st.toast ? <div className={cx("ts-toast", st.toast.kind === "info" && "ts-toast-info")}>{st.toast.msg}</div> : null;
 }
 
+// Mise à l'échelle automatique : l'interface est dessinée pour ~2200 px de large dans Tidal,
+// et se réduit en proportion sur les écrans plus petits (1080p, portables…).
+const BASE_W = 2200;
+const PLAYER_BAR = 96; // barre de lecture de Tidal en bas
+function useFitScale(ref: React.RefObject<HTMLDivElement | null>) {
+	const [v, setV] = React.useState({ z: 1, h: 900 });
+	React.useEffect(() => {
+		const el = ref.current;
+		if (!el) return;
+		const measure = () => {
+			const r = el.getBoundingClientRect();
+			const top = Math.max(0, r.top + (el.parentElement?.scrollTop ?? 0));
+			const w = r.width || window.innerWidth;
+			const h = Math.max(400, window.innerHeight - top - PLAYER_BAR);
+			// La taille suit la largeur ; la hauteur restante est remplie par la pochette (voir styles.css)
+			const z = Math.max(0.65, Math.min(1, w / BASE_W));
+			setV((o) => (Math.abs(o.z - z) < 0.005 && Math.abs(o.h - h) < 4 ? o : { z: Math.round(z * 1000) / 1000, h }));
+		};
+		measure();
+		const ro = new ResizeObserver(measure);
+		ro.observe(el);
+		window.addEventListener("resize", measure);
+		return () => {
+			ro.disconnect();
+			window.removeEventListener("resize", measure);
+		};
+	}, []);
+	return v;
+}
+
 export function TidalSyncPage() {
 	const st = useStore();
+	const ref = React.useRef<HTMLDivElement>(null);
+	const fit = useFitScale(ref);
 	return (
-		<div className="ts-root">
+		<div className="ts-root" ref={ref} style={{ "--ts-z": fit.z, "--ts-avail": `${fit.h}px` } as React.CSSProperties}>
 			{st.room ? (
 				<RoomView />
 			) : st.conn === "reconnecting" ? (

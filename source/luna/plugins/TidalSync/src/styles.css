@@ -396,3 +396,19 @@
 @media (prefers-reduced-motion: reduce) {
 	.ts-np-eq i, .ts-ring-load::before, .ts-eq i, .ts-spin { animation: none; }
 }
+
+/* ---- Mise à l'échelle automatique (taille d'écran) ---- */
+.ts-roomhead, .ts-roomgrid, .ts-lobby, .ts-center { zoom: var(--ts-z, 1); }
+.ts-room { padding-left: calc(24px * var(--ts-z, 1)); padding-right: calc(24px * var(--ts-z, 1)); }
+/* Panneau de droite : prend la hauteur disponible (exprimée avant le zoom) */
+.ts-side { height: max(380px, calc(var(--ts-avail, 900px) / var(--ts-z, 1) - 150px)); max-height: none; }
+.ts-np-cover-wrap { width: clamp(200px, 32vh, 400px); }
+@media (max-width: 1180px) { .ts-side { height: 520px; } }
+/* Pochette : remplit la hauteur restante (≈520 px pris par le reste, avant zoom) */
+.ts-np-cover-wrap { width: clamp(180px, calc(var(--ts-avail, 900px) / var(--ts-z, 1) - 560px), 420px); }
+.ts-np-title { font-size: clamp(34px, 4.2vw, 72px); }
+.ts-np-cover-wrap { width: clamp(180px, calc(var(--ts-avail, 900px) / var(--ts-z, 1) - 560px), 600px); }
+/* Colonne de gauche aussi haute que le panneau de droite, barre d'ajout calée en bas */
+.ts-main { min-height: max(380px, calc(var(--ts-avail, 900px) / var(--ts-z, 1) - 150px)); }
+.ts-main > .ts-addbar { margin-top: auto; }
+@media (max-width: 1180px) { .ts-main { min-height: 0; } }
