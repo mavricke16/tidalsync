@@ -530,32 +530,69 @@ function AddBar() {
 	);
 }
 
+// ---- Réordonner la file : glisser la poignée (sans le glisser-déposer du navigateur, intercepté par Tidal) ----
+type DragState = { uid: string; from: number; target: number; after: boolean; y: number } | null;
+const DragCtx = React.createContext<{ drag: DragState; start: (e: React.PointerEvent, uid: string, from: number) => void }>({ drag: null, start: () => {} });
+function useQueueDrag() {
+	const [drag, setDrag] = React.useState<DragState>(null);
+	const ref = React.useRef<DragState>(null);
+	ref.current = drag;
+	const start = React.useCallback((e: React.PointerEvent, uid: string, from: number) => {
+		if (e.button !== 0) return;
+		e.preventDefault();
+		e.stopPropagation();
+		setDrag({ uid, from, target: from, after: false, y: e.clientY });
+		document.body.classList.add("ts-dragging");
+		const move = (ev: PointerEvent) => {
+			const row = (document.elementFromPoint(ev.clientX, ev.clientY) as HTMLElement | null)?.closest<HTMLElement>("[data-qi]");
+			const cur = ref.current;
+			if (!cur) return;
+			if (!row) return setDrag({ ...cur, y: ev.clientY });
+			const rect = row.getBoundingClientRect();
+			setDrag({ ...cur, target: Number(row.dataset.qi), after: ev.clientY > rect.top + rect.height / 2, y: ev.clientY });
+		};
+		const up = () => {
+			window.removeEventListener("pointermove", move, true);
+			window.removeEventListener("pointerup", up, true);
+			window.removeEventListener("pointercancel", up, true);
+			document.body.classList.remove("ts-dragging");
+			const cur = ref.current;
+			setDrag(null);
+			if (!cur || (cur.target === cur.from)) return;
+			const r = state.room;
+			if (!r) return;
+			// Position finale une fois le morceau retiré de sa place d'origine
+			let to = cur.after ? (cur.from < cur.target ? cur.target : cur.target + 1) : cur.from < cur.target ? cur.target - 1 : cur.target;
+			to = Math.max(r.current + 1, Math.min(r.queue.length - 1, to));
+			if (to !== cur.from) send({ type: "move", uid: cur.uid, to });
+		};
+		window.addEventListener("pointermove", move, true);
+		window.addEventListener("pointerup", up, true);
+		window.addEventListener("pointercancel", up, true);
+	}, []);
+	return { drag, start };
+}
+
 function QueueRow({ q, i }: { q: Item; i: number }) {
 	const st = useStore();
 	const r = st.room!;
 	const ctrl = canControl();
 	const current = i === r.current && !r.ended;
 	const mine = q.addedById === st.you;
-	const [over, setOver] = React.useState(false);
+	const { drag, start } = React.useContext(DragCtx);
+	const dragging = drag?.uid === q.uid;
+	const dropHere = drag && !dragging && drag.target === i && i > r.current ? (drag.after ? "ts-drop-after" : "ts-drop-before") : "";
 	return (
 		<div
-			className={cx("ts-track", current && "ts-current", over && "ts-dragover")}
-			draggable={ctrl && !current}
-			onDragStart={(e) => e.dataTransfer.setData("text/ts-uid", q.uid)}
-			onDragOver={(e) => {
-				if (!ctrl) return;
-				e.preventDefault();
-				setOver(true);
-			}}
-			onDragLeave={() => setOver(false)}
-			onDrop={(e) => {
-				setOver(false);
-				const uid = e.dataTransfer.getData("text/ts-uid");
-				if (uid && uid !== q.uid) send({ type: "move", uid, to: i });
-			}}
+			className={cx("ts-track", current && "ts-current", dragging && "ts-dragsrc", dropHere)}
+			data-qi={i > r.current ? i : undefined}
 			onDoubleClick={() => ctrl && send({ type: "playIndex", uid: q.uid })}
 		>
-			{ctrl && !current && <span className="ts-grip">{Ic.grip()}</span>}
+			{ctrl && !current && (
+				<button className="ts-grip" aria-label={`Déplacer ${q.title || "ce morceau"}`} title="Glisser pour déplacer" onPointerDown={(e) => start(e, q.uid, i)} onClick={(e) => e.preventDefault()}>
+					{Ic.grip()}
+				</button>
+			)}
 			<Thumb src={q.cover} size={44} playing={current && r.playing} />
 			<div className="ts-meta">
 				<div className="ts-t1">
@@ -649,7 +686,9 @@ function QueueTab() {
 	const played = r.queue.map((q, i) => ({ q, i })).filter(({ i }) => (r.ended ? i <= r.current : i < r.current));
 	const cur = !r.ended && r.current >= 0 && r.queue[r.current] ? [{ q: r.queue[r.current], i: r.current }] : [];
 	const next = r.queue.map((q, i) => ({ q, i })).filter(({ i }) => i > r.current);
+	const dnd = useQueueDrag();
 	return (
+		<DragCtx.Provider value={dnd}>
 		<div className="ts-tabbody">
 			<div className="ts-row ts-qhead">
 				<span className={cx("ts-badge", r.settings.queueMode === "fair" && "ts-badge-on")} title="Réglable par l'hôte">
@@ -735,6 +774,7 @@ function QueueTab() {
 			</div>
 			{saving && <SavePlaylistModal onClose={() => setSaving(false)} />}
 		</div>
+		</DragCtx.Provider>
 	);
 }
 

@@ -412,3 +412,11 @@
 .ts-main { min-height: max(380px, calc(var(--ts-avail, 900px) / var(--ts-z, 1) - 150px)); }
 .ts-main > .ts-addbar { margin-top: auto; }
 @media (max-width: 1180px) { .ts-main { min-height: 0; } }
+
+/* Réordonner la file à la poignée */
+.ts-root .ts-grip { display: inline-grid; place-items: center; width: 22px; height: 36px; margin: 0 -2px 0 -4px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: #6b6b76; cursor: grab; touch-action: none; }
+.ts-root .ts-grip:hover:not(:disabled) { background: rgba(255,255,255,.08); color: var(--ts-text); }
+body.ts-dragging, body.ts-dragging * { cursor: grabbing !important; user-select: none !important; }
+.ts-track.ts-dragsrc { opacity: .4; }
+.ts-track.ts-drop-before { box-shadow: inset 0 3px 0 var(--ts-accent); }
+.ts-track.ts-drop-after { box-shadow: inset 0 -3px 0 var(--ts-accent); }
