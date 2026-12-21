@@ -359,6 +359,9 @@ async function loadItem(item: { uid: string; id: string; title?: string | null; 
 	log(`chargement ${item.id} « ${item.title ?? "?"} » (${why})`);
 	try {
 		const id = asItemId(item.id);
+		// Tidal ne charge pas un morceau qu'il ne connaît pas encore : on récupère d'abord ses infos
+		const known = await ensureKnown(item.id);
+		if (!known) log(`infos du morceau ${item.id} introuvables`);
 		const q = pq();
 		const repeat = q.repeatMode;
 		// Tidal confirme le chargement par une transition vers l'élément ajouté
@@ -470,10 +473,23 @@ async function seekTo(playing: boolean) {
 	}
 }
 
+// Morceaux dont Tidal a les infos en mémoire (indispensable pour qu'il accepte de les charger)
+const knownIds = new Set<string>();
+async function ensureKnown(id: string): Promise<boolean> {
+	if (knownIds.has(id)) return true;
+	const mi = await MediaItem.fromId(id).catch(() => undefined);
+	if (mi) knownIds.add(id);
+	return !!mi;
+}
+
 // ---- Préparer le prochain morceau de la salle (enchaînement sans coupure) ----
 function prepareNext(upNext: { uid: string; id: string } | undefined) {
 	if (!upNext || quiet()) return;
 	if (prepared?.roomUid === upNext.uid) return;
+	if (!knownIds.has(upNext.id)) {
+		void ensureKnown(upNext.id);
+		return; // on l'ajoutera au prochain passage, une fois ses infos chargées
+	}
 	const after = elAfter();
 	const afterOwned = after?.uid ? owned.get(after.uid) : undefined;
 	// Déjà le bon morceau juste après dans Tidal (playlist lancée dans Tidal) : on l'adopte, sans doublon
