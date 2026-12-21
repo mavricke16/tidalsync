@@ -5,37 +5,111 @@ import { redux, TidalApi } from "@luna/lib";
 import { normalizeUrl, send } from "./connection";
 import { settings } from "./settings";
 import { state, toast } from "./store";
+import { log } from "./sync";
 
 export type AvatarSource = "tidal" | "photo" | "discord" | "initials";
 export const AVATAR_EVENT = "tidalsync:avatar";
 const httpBase = () => normalizeUrl(settings.serverUrl).replace(/^ws/i, "http").replace(/\/+$/, "");
 
 // ---- Photo de profil Tidal ----
-const tidalPictureUrl = (pic?: string | null) => {
+// Tidal range la photo à des endroits différents selon les versions : on essaie tout, dans l'ordre.
+const tidalPictureUrl = (pic: any): string | null => {
 	if (!pic) return null;
-	if (/^https?:\/\//.test(pic)) return pic;
-	if (/^[0-9a-f-]{36}$/i.test(pic)) return `https://resources.tidal.com/images/${pic.replace(/-/g, "/")}/320x320.jpg`;
+	if (typeof pic === "object") return tidalPictureUrl(pic.url ?? pic.href ?? pic.id ?? pic.uuid ?? pic["320x320"] ?? pic["750x750"] ?? Object.values(pic).find((v) => typeof v === "string"));
+	if (typeof pic !== "string") return null;
+	if (/^https?:\/\//.test(pic)) return /\.(jpe?g|png|webp)(\?|$)|images\.tidal|resources\.tidal|profile/i.test(pic) ? pic : null;
+	if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(pic)) return `https://resources.tidal.com/images/${pic.replace(/-/g, "/")}/320x320.jpg`;
 	return null;
 };
+const PIC_KEYS = ["picture", "profilePicture", "profileImage", "image", "imageUrl", "avatar", "pictureUrl", "imageId"];
+const pickPicture = (o: any): string | null => {
+	if (!o || typeof o !== "object") return null;
+	for (const k of PIC_KEYS) {
+		const u = tidalPictureUrl(o[k]);
+		if (u) return u;
+	}
+	return null;
+};
+// Cherche dans l'état de Tidal un objet qui décrit mon compte et porte une photo
+function findInStore(st: any, uid: string): string | null {
+	const seen = new Set<any>();
+	const walk = (o: any, depth: number): string | null => {
+		if (!o || typeof o !== "object" || depth > 6 || seen.has(o)) return null;
+		seen.add(o);
+		const id = o.id ?? o.userId ?? o.uid;
+		if (id != null && String(id) === uid) {
+			const u = pickPicture(o) ?? pickPicture(o.profile) ?? pickPicture(o.meta);
+			if (u) return u;
+		}
+		if (o[uid] && typeof o[uid] === "object") {
+			const u = pickPicture(o[uid]) ?? pickPicture(o[uid].profile) ?? pickPicture(o[uid].meta);
+			if (u) return u;
+		}
+		for (const k of Object.keys(o)) {
+			if (k === "playQueue" || k === "content" || k === "entities" && depth > 1) continue;
+			const u = walk(o[k], depth + 1);
+			if (u) return u;
+		}
+		return null;
+	};
+	return walk(st?.user, 0) ?? walk(st?.userProfiles, 0) ?? walk(st?.profiles, 0) ?? walk(st, 0);
+}
+// Dernier recours : la petite photo affichée par Tidal dans le menu du compte
+function findInPage(): string | null {
+	const imgs = Array.from(document.querySelectorAll("img")) as HTMLImageElement[];
+	for (const img of imgs) {
+		const src = img.currentSrc || img.src;
+		if (!/tidal\.com\/images|images\.tidal|profile/i.test(src)) continue;
+		const host = img.closest("button, a, [role=button], [data-test], [class*=rofile], [class*=vatar], [class*=ccount]") as HTMLElement | null;
+		const label = `${host?.getAttribute("aria-label") ?? ""} ${host?.getAttribute("data-test") ?? ""} ${host?.className ?? ""} ${img.alt} ${img.className}`;
+		if (/profil|avatar|account|compte|user/i.test(label)) return src;
+	}
+	return null;
+}
+let lastSearch = "";
+export const lastTidalPictureSearch = () => lastSearch;
 export async function tidalProfilePicture(): Promise<string | null> {
+	const tried: string[] = [];
 	try {
 		const st: any = redux.store.getState();
-		const uid = st?.user?.meta?.id ?? st?.session?.userId;
-		if (!uid) return null;
-		const inStore = tidalPictureUrl(st?.userProfiles?.[uid]?.picture);
-		if (inStore) return inStore;
-		// Profil pas encore chargé par Tidal : on le demande à l'API
-		const headers = await TidalApi.getAuthHeaders();
-		for (const url of [`https://api.tidal.com/v2/profiles/${uid}?${TidalApi.queryArgs()}`, `https://desktop.tidal.com/v2/profiles/${uid}?${TidalApi.queryArgs()}`]) {
-			try {
-				const res = await fetch(url, { headers });
-				if (!res.ok) continue;
-				const j = await res.json();
-				const pic = tidalPictureUrl(j?.picture ?? j?.data?.picture ?? j?.profile?.picture);
-				if (pic) return pic;
-			} catch {}
+		const uid = String(st?.user?.meta?.id ?? st?.session?.userId ?? st?.user?.id ?? "");
+		if (!uid) {
+			tried.push("pas d'identifiant de compte");
+		} else {
+			const inStore = findInStore(st, uid);
+			if (inStore) return (lastSearch = "état Tidal"), inStore;
+			tried.push("état Tidal : rien");
+			let headers: any = {};
+			try { headers = await TidalApi.getAuthHeaders(); } catch {}
+			const q = (() => { try { return TidalApi.queryArgs(); } catch { return "countryCode=US"; } })();
+			for (const url of [
+				`https://api.tidal.com/v2/profiles/${uid}?${q}`,
+				`https://api.tidal.com/v1/users/${uid}?${q}`,
+				`https://api.tidal.com/v2/profiles/me?${q}`,
+				`https://openapi.tidal.com/v2/userPublicProfiles/${uid}?${q}&include=profileArt`,
+				`https://desktop.tidal.com/v2/profiles/${uid}?${q}`,
+			]) {
+				try {
+					const res = await fetch(url, { headers });
+					const name = url.split("?")[0].replace("https://", "");
+					if (!res.ok) { tried.push(`${name} ${res.status}`); continue; }
+					const j = await res.json();
+					const pic = pickPicture(j) ?? pickPicture(j?.data) ?? pickPicture(j?.data?.attributes) ?? pickPicture(j?.profile)
+						?? (Array.isArray(j?.included) ? j.included.map((x: any) => tidalPictureUrl(x?.attributes?.files?.[0]?.href) ?? pickPicture(x?.attributes)).find(Boolean) : null);
+					if (pic) return (lastSearch = name), pic;
+					tried.push(`${name} : pas de photo (${Object.keys(j ?? {}).slice(0, 8).join(",")})`);
+				} catch (e: any) {
+					tried.push(`erreur ${e?.message ?? e}`);
+				}
+			}
 		}
-	} catch {}
+		const inPage = findInPage();
+		if (inPage) return (lastSearch = "page"), inPage;
+		tried.push("page : rien");
+	} catch (e: any) {
+		tried.push(`erreur ${e?.message ?? e}`);
+	}
+	lastSearch = tried.join(" · ");
 	return null;
 }
 
@@ -62,6 +136,17 @@ export function fileToAvatar(file: File): Promise<string> {
 	});
 }
 
+// Télécharge une image et la réduit à 160 px : le serveur l'accepte quel que soit le site d'origine
+async function urlToAvatar(url: string): Promise<string | null> {
+	try {
+		const blob = await (await fetch(url)).blob();
+		if (!/^image\//.test(blob.type)) return null;
+		return await fileToAvatar(new File([blob], "photo", { type: blob.type }));
+	} catch {
+		return null;
+	}
+}
+
 export const isDiscordImage = (u: string) => /^https:\/\/(cdn\.discordapp\.com|media\.discordapp\.net)\/\S+$/i.test(u.trim());
 
 // ---- Envoi de ma photo au serveur (à la connexion et quand je la change) ----
@@ -73,14 +158,18 @@ export function onAvatarResult(m: { ok: boolean; error?: string }) {
 export async function sendMyAvatar(showResult = false) {
 	const src = (settings.avatarSource || "tidal") as AvatarSource;
 	let url = "";
-	if (src === "tidal") url = (await tidalProfilePicture()) ?? "";
+	if (src === "tidal") {
+		url = (await tidalProfilePicture()) ?? "";
+		log(url ? `Photo Tidal trouvée (${lastTidalPictureSearch()})` : `Photo Tidal introuvable : ${lastTidalPictureSearch()}`);
+		if (url) url = (await urlToAvatar(url)) ?? url;
+	}
 	else if (src === "photo") url = settings.avatarPhoto || "";
 	else if (src === "discord") url = isDiscordImage(settings.avatarDiscord || "") ? settings.avatarDiscord.trim() : "";
 	if (state.conn !== "online") return;
 	if (showResult) {
 		pendingResult = (r) => {
 			if (!r.ok) toast(`Photo de profil : ${r.error ?? "échec"}`);
-			else if (src === "tidal" && !url) toast("Pas de photo sur ton profil Tidal : tes initiales sont affichées.", "info");
+			else if (src === "tidal" && !url) toast("Photo Tidal introuvable : importe une photo dans ⚙ (Photo de profil → Importer). Initiales affichées en attendant.", "info");
 			else toast("Photo de profil mise à jour", "info");
 		};
 	}
