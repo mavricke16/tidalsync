@@ -18,6 +18,9 @@ const DEFAULTS = {
 	discordAutoPost: false,
 	uiScale: 100,
 	coverTitleStyle: true,
+	avatarSource: "tidal" as string,
+	avatarPhoto: "",
+	avatarDiscord: "",
 	lastSnapshot: null as any,
 };
 
@@ -28,7 +31,7 @@ if (!settings.serverUrl) settings.serverUrl = DEFAULT_SERVER;
 // Les réglages sont rangés par Luna ; en plus, on en garde une copie dans le stockage local de Tidal.
 // Si, après une mise à jour du plugin, un réglage est revenu à sa valeur par défaut, on remet celle de la personne.
 const BACKUP_KEY = "TidalSync.settings.backup.v1";
-const KEPT = ["serverUrl", "name", "lastCode", "lastPassword", "recent", "autoJoin", "seekLatencyMs", "showFloatingButton", "autoFollow", "discordWebhook", "discordAutoPost", "uiScale", "coverTitleStyle"] as const;
+const KEPT = ["serverUrl", "name", "lastCode", "lastPassword", "recent", "autoJoin", "seekLatencyMs", "showFloatingButton", "autoFollow", "discordWebhook", "discordAutoPost", "uiScale", "coverTitleStyle", "avatarSource", "avatarPhoto", "avatarDiscord"] as const;
 type KeptKey = (typeof KEPT)[number];
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const snapshot = () => JSON.stringify(Object.fromEntries(KEPT.map((k) => [k, (settings as any)[k]])));

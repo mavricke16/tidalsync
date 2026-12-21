@@ -73,7 +73,7 @@ function publicState(r) {
   return {
     code: r.code, name: r.name, isPublic: r.isPublic, locked: !!r.password, hostId: r.hostId,
     settings: r.settings, allowAll: r.settings.control === 'all',
-    members: [...r.members.values()].map((m) => ({ id: m.id, name: m.name, status: m.status, statusMsg: m.statusMsg, follow: m.follow, rtt: m.rtt ?? null, joinedAt: m.joinedAt })),
+    members: [...r.members.values()].map((m) => ({ id: m.id, name: m.name, status: m.status, statusMsg: m.statusMsg, follow: m.follow, rtt: m.rtt ?? null, joinedAt: m.joinedAt, avatar: m.avatar ? m.avatar.ver : null })),
     queue: r.queue, current: r.current, ended: r.ended, playing: r.playing, startedAt: r.startedAt, pausedPos: r.pausedPos,
     waiting: r.waiting ? { uid: r.waiting.uid, ready: r.waiting.ready.length, total: r.members.size } : null,
     skipVotes: r.skipVotes.size, skipNeeded: Math.max(1, Math.ceil(r.members.size / 2)),
@@ -265,7 +265,7 @@ async function handle(ws, member, roomRef, msg) {
   }
 
   // Journal de la salle (pour les rapports de bug) : qui envoie quoi, et quand
-  if (!['status', 'ping', 'chat', 'react', 'report', 'search', 'listRooms', 'ready', 'discord'].includes(msg.type)) {
+  if (!['status', 'ping', 'chat', 'react', 'report', 'search', 'listRooms', 'ready', 'discord', 'avatar'].includes(msg.type)) {
     const brief = msg.type === 'seek' ? ` ${Math.round(msg.pos)}ms` : msg.track ? ` ${msg.track.id}` : msg.tracks ? ` ${msg.tracks.length} morceau(x)` : '';
     (r.log ??= []).push(`${new Date().toISOString().slice(11, 23)} ${member.name}: ${msg.type}${brief}`);
     if (r.log.length > 300) r.log.splice(0, r.log.length - 300);
@@ -454,6 +454,21 @@ async function handle(ws, member, roomRef, msg) {
       return pushState(r);
     }
 
+    case 'avatar': {
+      // Photo de profil : envoyée en image (photo importée) ou en lien (Tidal, Discord). Le serveur la garde
+      // et la redistribue (GET /avatar/<salle>/<membre>), pour que Tidal n'ait pas à charger d'images externes.
+      const reply = (ok, error) => send(ws, { type: 'avatarResult', ok, error });
+      const url = String(msg.url || '');
+      if (!url) { member.avatar = null; pushState(r); return reply(true); }
+      loadAvatar(url).then((img) => {
+        if (!img) return reply(false, 'Image introuvable ou trop lourde');
+        member.avatar = { ...img, ver: Math.random().toString(36).slice(2, 8) };
+        pushState(r);
+        reply(true);
+      });
+      return;
+    }
+
     case 'discord': {
       // Envoi d'un message Discord par le serveur (nouvelles tentatives, anti-doublon, erreurs remontées au plugin)
       const kind = msg.kind === 'invite' ? 'invite' : 'now';
@@ -574,6 +589,24 @@ function loadLunaFiles() {
   return out;
 }
 const reports = new Map();
+// Photos de profil acceptées : image envoyée par le plugin, ou lien Tidal / Discord
+const AVATAR_HOSTS = /^https:\/\/(resources\.tidal\.com|images\.tidal\.com|cdn\.discordapp\.com|media\.discordapp\.net)\//;
+const AVATAR_MAX = 300 * 1024;
+async function loadAvatar(url) {
+  const m = url.match(/^data:(image\/(?:jpeg|png|webp|gif));base64,([A-Za-z0-9+/=]+)$/);
+  if (m) {
+    const buf = Buffer.from(m[2], 'base64');
+    return buf.length && buf.length <= AVATAR_MAX ? { mime: m[1], buf } : null;
+  }
+  if (!AVATAR_HOSTS.test(url)) return null;
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+    const mime = (res.headers.get('content-type') || '').split(';')[0];
+    if (!res.ok || !/^image\//.test(mime)) return null;
+    const buf = Buffer.from(await res.arrayBuffer());
+    return buf.length <= AVATAR_MAX * 3 ? { mime, buf } : null;
+  } catch { return null; }
+}
 const CORS = { 'access-control-allow-origin': '*', 'cache-control': 'no-cache' };
 const server = http.createServer((req, res) => {
   const p = new URL(req.url, 'http://x').pathname.replace(/\/+$/, '');
@@ -589,6 +622,13 @@ const server = http.createServer((req, res) => {
     if (!body) { res.writeHead(404, CORS); return res.end('Introuvable'); }
     res.writeHead(200, { ...CORS, 'content-type': f.endsWith('.mjs') ? 'text/javascript; charset=utf-8' : 'application/json; charset=utf-8' });
     return res.end(body);
+  }
+  const av = p.match(/^\/avatar\/([A-Z0-9]{4})\/([\w-]{1,64})$/i);
+  if (av) {
+    const m = rooms.get(av[1].toUpperCase())?.members.get(av[2]);
+    if (!m?.avatar) { res.writeHead(404, CORS); return res.end(); }
+    res.writeHead(200, { ...CORS, 'content-type': m.avatar.mime, 'cache-control': 'public, max-age=86400' });
+    return res.end(m.avatar.buf);
   }
   const jm = p.match(/^\/join(?:\/([A-Z0-9]{4}))?$/i);
   if (jm || p === '/install') {

@@ -24,6 +24,7 @@ import {
 } from "./store";
 import { isWebhook, setDiscordAccent, shareInvite } from "./discord";
 import { coverLook, loadTitleFont, type CoverLook } from "./coverStyle";
+import { AVATAR_EVENT, fileToAvatar, isDiscordImage, memberAvatarSrc, sendMyAvatar, setAvatarSource, tidalProfilePicture, type AvatarSource } from "./avatar";
 import { addCurrent, addFromLink, resync } from "./sync";
 import { addFavorite, saveAsPlaylist } from "./tidalActions";
 
@@ -81,11 +82,27 @@ function useAccent(src?: string | null) {
 	return c;
 }
 
-const Avatar = ({ id, name, size = 30 }: { id?: string; name?: string; size?: number }) => (
-	<span className="ts-avatar" style={{ width: size, height: size, fontSize: Math.round(size * 0.4), background: colorFor(id || name) }} title={name}>
-		{initials(name)}
-	</span>
-);
+// Avatar : photo du membre (Tidal, importée ou Discord) si elle existe, sinon ses initiales
+const Avatar = ({ id, name, size = 30 }: { id?: string; name?: string; size?: number }) => {
+	const st = useStore();
+	const m = id ? st.room?.members.find((x) => x.id === id) : undefined;
+	const ver = m?.avatar;
+	const code = st.room?.code;
+	const [src, setSrc] = React.useState<string | null>(null);
+	React.useEffect(() => {
+		let alive = true;
+		setSrc(null);
+		if (ver && code && id) memberAvatarSrc(code, id, ver).then((u) => alive && setSrc(u));
+		return () => {
+			alive = false;
+		};
+	}, [ver, code, id]);
+	return (
+		<span className={cx("ts-avatar", src && "ts-avatar-img")} style={{ width: size, height: size, fontSize: Math.round(size * 0.4), background: src ? undefined : colorFor(id || name) }} title={name}>
+			{src ? <img src={src} alt="" draggable={false} /> : initials(name)}
+		</span>
+	);
+};
 const Dot = ({ s }: { s: string }) => <span className={`ts-dot ts-${s}`} />;
 const Thumb = ({ src, size = 44, playing }: { src?: string | null; size?: number; playing?: boolean }) => (
 	<div className="ts-th" style={{ width: size, height: size, backgroundImage: src ? `url("${src}")` : undefined }}>
@@ -1048,6 +1065,91 @@ function UiScaleControl() {
 	);
 }
 
+function AvatarPicker() {
+	const st = useStore();
+	const [src, setSrc] = React.useState<AvatarSource>((settings.avatarSource || "tidal") as AvatarSource);
+	const [discord, setDiscord] = React.useState(settings.avatarDiscord || "");
+	const [preview, setPreview] = React.useState<string | null>(null);
+	const fileRef = React.useRef<HTMLInputElement>(null);
+	React.useEffect(() => {
+		let alive = true;
+		const p = src === "photo" ? Promise.resolve(settings.avatarPhoto || null) : src === "discord" ? Promise.resolve(isDiscordImage(discord) ? discord : null) : src === "tidal" ? tidalProfilePicture() : Promise.resolve(null);
+		p.then((u) => alive && setPreview(u));
+		return () => {
+			alive = false;
+		};
+	}, [src, discord, st.reportId]);
+	const choose = (s: AvatarSource) => {
+		setSrc(s);
+		if (s === "photo" && !settings.avatarPhoto) return fileRef.current?.click();
+		if (s === "discord" && !isDiscordImage(settings.avatarDiscord || "")) return; // on attend le lien
+		setAvatarSource(s);
+	};
+	return (
+		<div className="ts-avpick">
+			<label>Photo de profil</label>
+			<div className="ts-row" style={{ gap: 14, alignItems: "center" }}>
+				<span className="ts-avatar ts-avatar-img ts-avpick-preview" style={{ background: preview ? undefined : colorFor(st.you || settings.name) }}>
+					{preview ? <img src={preview} alt="" /> : initials(settings.name || "?")}
+				</span>
+				<Segmented
+					value={src}
+					options={[
+						["tidal", "Tidal"],
+						["photo", "Importer"],
+						["discord", "Discord"],
+						["initials", "Initiales"],
+					]}
+					onChange={(v) => choose(v as AvatarSource)}
+				/>
+			</div>
+			<input
+				ref={fileRef}
+				type="file"
+				accept="image/*"
+				style={{ display: "none" }}
+				onChange={async (e) => {
+					const f = e.target.files?.[0];
+					e.target.value = "";
+					if (!f) return;
+					try {
+						settings.avatarPhoto = await fileToAvatar(f);
+						setSrc("photo");
+						setPreview(settings.avatarPhoto);
+						setAvatarSource("photo");
+					} catch (err: any) {
+						toast(err?.message ?? "Image illisible");
+					}
+				}}
+			/>
+			{src === "photo" && (
+				<button className="ts-ghost" style={{ marginTop: 8 }} onClick={() => fileRef.current?.click()}>
+					Choisir une autre photo…
+				</button>
+			)}
+			{src === "discord" && (
+				<>
+					<div className="ts-row" style={{ gap: 8, marginTop: 8 }}>
+						<input value={discord} placeholder="https://cdn.discordapp.com/avatars/…" onChange={(e) => setDiscord(e.target.value)} style={{ flex: 1 }} />
+						<button
+							className="ts-primary"
+							disabled={!isDiscordImage(discord)}
+							onClick={() => {
+								settings.avatarDiscord = discord.trim();
+								setAvatarSource("discord");
+							}}
+						>
+							Utiliser
+						</button>
+					</div>
+					<div className="ts-hint">Dans Discord : clique sur ta photo de profil, puis clic droit sur la grande photo → « Copier le lien de l'image », et colle-le ici.</div>
+				</>
+			)}
+			{src === "tidal" && <div className="ts-hint">La photo de ton profil Tidal. Si tu n'en as pas, tes initiales sont affichées.</div>}
+		</div>
+	);
+}
+
 function TitleStyleSwitch() {
 	const [on, setOn] = React.useState(settings.coverTitleStyle !== false);
 	return (
@@ -1075,6 +1177,7 @@ function MySettings() {
 			<div className="ts-mysync">
 				<SyncPill />
 			</div>
+			<AvatarPicker />
 			<UiScaleControl />
 			<TitleStyleSwitch />
 			<label className="ts-switch" title="Quand tu changes de morceau, mets pause ou avances dans Tidal, toute la salle suit">

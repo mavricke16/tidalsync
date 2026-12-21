@@ -3,11 +3,14 @@ import { redux, safeInterval, safeTimeout } from "@luna/lib";
 import { trace, unloads } from "./index.safe";
 import { DEFAULT_SERVER, settings } from "./settings";
 import { onDiscordResult, postNowPlaying } from "./discord";
+import { onAvatarResult, sendMyAvatar } from "./avatar";
 import { domNotify, pageOpen } from "./notify";
 import { colorFor, currentItem, mentionsMe, serverNow, state, toast, update, updateLobby } from "./store";
 import { trackRadio } from "./tidalActions";
 import { getJournal, kick, readLocal } from "./sync";
 let lastPlaySig = "";
+let avatarSentFor = "";
+let avatarSentAt = 0;
 
 // Connexion au serveur TidalSync (wss://, ou ws://localhost pour tester sur le même PC).
 // La page Tidal est en https : Chromium y interdit ws:// vers une autre machine.
@@ -125,6 +128,12 @@ function onMessage(m: any) {
 				const r = m.room;
 				const sig = r ? [r.current, r.queue?.[r.current]?.uid, r.playing, r.startedAt, r.pausedPos, r.waiting?.uid, r.waiting?.ready].join("|") : "";
 				update({ room: m.room });
+				// Ma photo de profil : envoyée en arrivant dans une salle (et après chaque reconnexion)
+				if (r && (r.code !== avatarSentFor || welcomeAt > avatarSentAt)) {
+					avatarSentFor = r.code;
+					avatarSentAt = Date.now();
+					void sendMyAvatar();
+				}
 				if (sig !== lastPlaySig) {
 					lastPlaySig = sig;
 					kick();
@@ -161,6 +170,9 @@ function onMessage(m: any) {
 			update({ reactions: [...state.reactions.filter((x) => Date.now() - x.t < 3000), r] });
 			return;
 		}
+		case "avatarResult":
+			onAvatarResult(m);
+			return;
 		case "discordResult":
 			onDiscordResult(m);
 			return;
