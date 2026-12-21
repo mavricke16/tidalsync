@@ -2,7 +2,7 @@
 // Le serveur TidalSync garde la photo de chacun et la redistribue ; le plugin la charge en mémoire
 // (data URL), pour ne pas dépendre des images externes que Tidal pourrait bloquer.
 import { redux, TidalApi } from "@luna/lib";
-import { normalizeUrl, send, tidalProfileName } from "./connection";
+import { normalizeUrl, send } from "./connection";
 import { settings } from "./settings";
 import { state, toast } from "./store";
 import { log } from "./sync";
@@ -67,6 +67,35 @@ function findInPage(): string | null {
 	return null;
 }
 let lastSearch = "";
+// ---- Pseudo Tidal ----
+let profileName = "";
+const cleanName = (v: any) => (typeof v === "string" && v.trim() && !v.includes("@") ? v.trim().slice(0, 32) : "");
+function rememberName(j: any) {
+	const n = cleanName(j?.name) || cleanName(j?.profileName) || cleanName(j?.data?.attributes?.name) || cleanName(j?.data?.attributes?.username) || cleanName(j?.username) || cleanName([j?.firstName, j?.lastName].filter(Boolean).join(" "));
+	if (n) profileName = n;
+}
+export async function tidalName(): Promise<string> {
+	try {
+		const st: any = redux.store.getState();
+		const meta = st?.user?.meta ?? {};
+		const uid = String(meta.id ?? st?.session?.userId ?? "");
+		const inStore = cleanName(meta.profileName) || cleanName(st?.userProfiles?.[uid]?.name) || cleanName(meta.firstName);
+		if (inStore) return inStore;
+		if (profileName) return profileName;
+		if (!uid) return "";
+		let headers: any = {};
+		try { headers = await TidalApi.getAuthHeaders(); } catch {}
+		const q = (() => { try { return TidalApi.queryArgs(); } catch { return "countryCode=US"; } })();
+		for (const url of [`https://api.tidal.com/v2/profiles/${uid}?${q}`, `https://api.tidal.com/v1/users/${uid}?${q}`]) {
+			try {
+				const res = await fetch(url, { headers });
+				if (res.ok) rememberName(await res.json());
+				if (profileName) return profileName;
+			} catch {}
+		}
+	} catch {}
+	return "";
+}
 export const lastTidalPictureSearch = () => lastSearch;
 export async function tidalProfilePicture(): Promise<string | null> {
 	const tried: string[] = [];
@@ -94,6 +123,7 @@ export async function tidalProfilePicture(): Promise<string | null> {
 					const name = url.split("?")[0].replace("https://", "");
 					if (!res.ok) { tried.push(`${name} ${res.status}`); continue; }
 					const j = await res.json();
+					rememberName(j);
 					const pic = pickPicture(j) ?? pickPicture(j?.data) ?? pickPicture(j?.data?.attributes) ?? pickPicture(j?.profile)
 						?? (Array.isArray(j?.included) ? j.included.map((x: any) => tidalPictureUrl(x?.attributes?.files?.[0]?.href) ?? pickPicture(x?.attributes)).find(Boolean) : null);
 					if (pic) return (lastSearch = name), pic;
@@ -173,7 +203,9 @@ export async function sendMyAvatar(showResult = false) {
 			else toast("Photo de profil mise à jour", "info");
 		};
 	}
-	send({ type: "avatar", url, tidalName: tidalProfileName() });
+	const tName = await tidalName();
+	log(tName ? `Pseudo Tidal : ${tName}` : "Pseudo Tidal introuvable");
+	send({ type: "avatar", url, tidalName: tName });
 }
 export function setAvatarSource(src: AvatarSource) {
 	settings.avatarSource = src;
