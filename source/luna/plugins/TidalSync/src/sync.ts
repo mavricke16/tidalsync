@@ -1,5 +1,6 @@
 import { Album, MediaItem, PlayState, Playlist, redux, safeInterval } from "@luna/lib";
 
+import { LunaPlugin } from "@luna/core";
 import { send } from "./connection";
 import { trace, unloads } from "./index.safe";
 import { settings } from "./settings";
@@ -291,6 +292,7 @@ function onTransition(p: any) {
 	log(`transition ${productId} ${mine ? "(à nous: " + mine.roomId + ")" : "(Tidal)"}${loading ? " pendant chargement" : ""}`);
 	if (loading) return; // le chargeur s'en occupe
 	if (mine) {
+		lastOwnedAt = Date.now();
 		if (productId && productId !== mine.roomId) alias.set(productId, mine.roomId);
 		// Passage sur le morceau suivant préparé alors que celui de la salle est loin d'être fini : c'est un « suivant » fait à la main
 		const cur = state.room ? currentItem() : undefined;
@@ -307,6 +309,11 @@ function onTransition(p: any) {
 		return;
 	}
 	if (!state.room || !productId) return;
+	// Juste après le début d'un morceau de la salle, avec RealMax : peut-être un remplacement par la meilleure version
+	if (ref && Date.now() - lastOwnedAt < 25000) {
+		swapCandidate = { ref, productId, at: Date.now() };
+		return;
+	}
 	// Pas un élément à nous : la personne a lancé quelque chose dans Tidal
 	trackIntent = { at: Date.now(), productId };
 }
@@ -356,10 +363,11 @@ async function loadItem(item: { uid: string; id: string; title?: string | null; 
 	const t0 = Date.now();
 	log(`chargement ${item.id} « ${item.title ?? "?"} » (${why})`);
 	try {
-		const id = asItemId(item.id);
 		// Tidal ne charge pas un morceau qu'il ne connaît pas encore : on récupère d'abord ses infos
 		const known = await ensureKnown(item.id);
 		if (!known) log(`infos du morceau ${item.id} introuvables`);
+		const playId = await resolvePlayId(item.id);
+		const id = asItemId(playId);
 		const q = pq();
 		const repeat = q.repeatMode;
 		// Tidal confirme le chargement par une transition vers l'élément ajouté
@@ -377,7 +385,7 @@ async function loadItem(item: { uid: string; id: string; title?: string | null; 
 		});
 		// Notre élément : le nouveau de la file qui porte ce morceau
 		const els: any[] = pq().elements ?? [];
-		const ourIdx = els.findIndex((e: any) => e && !before.has(e.uid) && String(e.mediaItemId) === String(item.id));
+		const ourIdx = els.findIndex((e: any) => e && !before.has(e.uid) && (String(e.mediaItemId) === String(item.id) || String(e.mediaItemId) === playId));
 		const added: string | undefined = els[ourIdx]?.uid;
 		if (added) owned.set(added, { roomUid: item.uid, roomId: item.id });
 		// Tidal a gardé l'ancien morceau en cours (file pas vraiment vidée) : on passe sur le nôtre
@@ -401,9 +409,9 @@ async function loadItem(item: { uid: string; id: string; title?: string | null; 
 		}
 		if (!t) {
 			log("toujours rien, relance : lire maintenant");
-			const known = new Set<string>((pq().elements ?? []).map((e: any) => e?.uid));
+			const knownEls = new Set<string>((pq().elements ?? []).map((e: any) => e?.uid));
 			self(() => A()["playQueue/ADD_NOW"]({ context: { type: "UNKNOWN" }, mediaItemIds: [id], fromIndex: 0, overwritePlayQueue: true }));
-			for (const e of pq().elements ?? []) if (e && !known.has(e.uid) && String(e.mediaItemId) === String(item.id)) owned.set(e.uid, { roomUid: item.uid, roomId: item.id });
+			for (const e of pq().elements ?? []) if (e && !knownEls.has(e.uid) && (String(e.mediaItemId) === String(item.id) || String(e.mediaItemId) === playId)) owned.set(e.uid, { roomUid: item.uid, roomId: item.id });
 			t = await within(LOAD_TIMEOUT - 3500);
 		}
 		const el = currentEl();
@@ -411,7 +419,7 @@ async function loadItem(item: { uid: string; id: string; title?: string | null; 
 		if (!t) {
 			// Pas de confirmation : on regarde quand même si Tidal a le morceau
 			const l = readLocal();
-			if (!(l.trackId && (l.trackId === item.id || (el && String(el.mediaItemId) === item.id && l.trackId)))) throw new Error("Tidal n'a pas chargé le morceau (pas de transition)");
+			if (!(l.trackId && (l.trackId === item.id || l.trackId === playId || (el && (String(el.mediaItemId) === item.id || String(el.mediaItemId) === playId) && l.trackId)))) throw new Error("Tidal n'a pas chargé le morceau (pas de transition)");
 		}
 		if (elementUid) owned.set(elementUid, { roomUid: item.uid, roomId: item.id });
 		const played = t?.mediaProduct?.productId != null ? String(t.mediaProduct.productId) : readLocal().trackId;
@@ -420,6 +428,7 @@ async function loadItem(item: { uid: string; id: string; title?: string | null; 
 			log(`Tidal joue ${played} à la place de ${item.id} (même titre)`);
 		}
 		loaded = { roomUid: item.uid, roomId: item.id, elementUid };
+		lastOwnedAt = Date.now();
 		log(`chargé en ${Date.now() - t0} ms`);
 
 		// Lecture et position, seulement si la salle est toujours sur ce morceau
@@ -480,6 +489,63 @@ async function ensureKnown(id: string): Promise<boolean> {
 	return !!mi;
 }
 
+// ---- RealMax (plugin « meilleure qualité ») ----
+// RealMax remplace un morceau qui démarre par sa meilleure version, qui repart alors de 0.
+// Quand il est activé, on charge directement cette meilleure version : RealMax n'a plus rien à remplacer.
+function realMaxOn(): boolean {
+	try {
+		const all = Object.values(((LunaPlugin as any)?.plugins ?? {}) as Record<string, any>);
+		return all.some((p) => /realmax/i.test(String(p?.name ?? "")) && (p?.enabled ?? p?.store?.enabled ?? p?.store?.installed));
+	} catch {
+		return false;
+	}
+}
+const playIdOf = new Map<string, string>(); // numéro de la salle -> numéro à donner à Tidal
+async function resolvePlayId(id: string): Promise<string> {
+	if (!realMaxOn()) return id;
+	const cached = playIdOf.get(id);
+	if (cached) return cached;
+	let out = id;
+	try {
+		const mi = await MediaItem.fromId(id);
+		const mx: any = mi ? await Promise.race([(mi as any).max?.(), sleep(2500).then(() => undefined)]) : undefined;
+		if (mx?.id != null && String(mx.id) !== id) {
+			out = String(mx.id);
+			alias.set(out, id);
+			knownIds.add(out);
+			log(`meilleure version (RealMax) : ${id} -> ${out}`);
+		}
+	} catch {}
+	playIdOf.set(id, out);
+	return out;
+}
+let lastOwnedAt = 0; // dernier morceau de la salle lancé par nous (pour reconnaître un remplacement de RealMax)
+let swapCandidate: { ref: string; productId: string; at: number } | null = null;
+async function checkSwap(item: { uid: string; id: string; title?: string | null; artist?: string | null; duration?: number | null }) {
+	const c = swapCandidate;
+	if (!c) return;
+	swapCandidate = null;
+	try {
+		const mi: any = await MediaItem.fromId(c.productId);
+		const t = mi?.tidalItem;
+		const sameTitle = !!t?.title && !!item.title && norm(t.title) === norm(item.title);
+		const artist = norm(t?.artist?.name ?? t?.artists?.[0]?.name ?? "");
+		const sameArtist = !artist || !item.artist || norm(item.artist).includes(artist) || artist.includes(norm(item.artist));
+		const durMs = (t?.duration ?? 0) * 1000;
+		const sameDur = !durMs || !item.duration || Math.abs(durMs - item.duration) < 3000;
+		if (sameTitle && sameArtist && sameDur) {
+			alias.set(c.productId, item.id);
+			owned.set(c.ref, { roomUid: item.uid, roomId: item.id });
+			loaded = { roomUid: item.uid, roomId: item.id, elementUid: c.ref };
+			settleUntil = Date.now() + 1500;
+			log(`RealMax a remplacé ${item.id} par sa meilleure version ${c.productId} : on garde la synchro`);
+			return;
+		}
+	} catch {}
+	// Pas un remplacement : c'est bien la personne qui a changé de morceau
+	trackIntent = { at: c.at, productId: c.productId };
+}
+
 // ---- Préparer le prochain morceau de la salle (enchaînement sans coupure) ----
 function prepareNext(upNext: { uid: string; id: string } | undefined) {
 	if (!upNext || quiet()) return;
@@ -488,15 +554,20 @@ function prepareNext(upNext: { uid: string; id: string } | undefined) {
 		void ensureKnown(upNext.id);
 		return; // on l'ajoutera au prochain passage, une fois ses infos chargées
 	}
+	if (realMaxOn() && !playIdOf.has(upNext.id)) {
+		void resolvePlayId(upNext.id);
+		return;
+	}
+	const nextPlayId = playIdOf.get(upNext.id) ?? upNext.id;
 	const after = elAfter();
 	const afterOwned = after?.uid ? owned.get(after.uid) : undefined;
 	// Déjà le bon morceau juste après dans Tidal (playlist lancée dans Tidal) : on l'adopte, sans doublon
-	if (afterOwned?.roomUid === upNext.uid || (!afterOwned && after && String(after.mediaItemId) === upNext.id)) {
+	if (afterOwned?.roomUid === upNext.uid || (!afterOwned && after && (String(after.mediaItemId) === upNext.id || String(after.mediaItemId) === nextPlayId))) {
 		if (after.uid) owned.set(after.uid, { roomUid: upNext.uid, roomId: upNext.id });
 		prepared = { roomUid: upNext.uid, roomId: upNext.id, elementUid: after.uid };
 		return;
 	}
-	self(() => A()["playQueue/ADD_NEXT"]({ context: { type: "UNKNOWN" }, mediaItemIds: [asItemId(upNext.id)] }), false);
+	self(() => A()["playQueue/ADD_NEXT"]({ context: { type: "UNKNOWN" }, mediaItemIds: [asItemId(nextPlayId)] }), false);
 	const el = elAfter();
 	if (el?.uid) owned.set(el.uid, { roomUid: upNext.uid, roomId: upNext.id });
 	prepared = { roomUid: upNext.uid, roomId: upNext.id, elementUid: el?.uid };
@@ -523,6 +594,7 @@ export function resync() {
 	userIntentAt = 0;
 	pendingGesture = null;
 	trackIntent = null;
+	swapCandidate = null;
 	loaded = null;
 	prepared = null;
 	forceResync = true;
@@ -588,6 +660,13 @@ async function tick() {
 			reported.add(item.id);
 			const mi = await MediaItem.fromId(item.id);
 			if (mi) send({ type: "trackInfo", ...(await trackInfo(mi)) });
+		}
+
+		// Remplacement par RealMax à vérifier (même morceau en meilleure version ?)
+		if (swapCandidate && item) await checkSwap(item);
+		else if (swapCandidate && !item) {
+			trackIntent = { at: swapCandidate.at, productId: swapCandidate.productId };
+			swapCandidate = null;
 		}
 
 		const control = canControl();
