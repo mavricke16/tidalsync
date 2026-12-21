@@ -85,6 +85,76 @@ const floatEl = document.createElement("div");
 floatEl.id = "ts-float";
 floatEl.title = "Ouvrir TidalSync (Ctrl+Shift+Y)";
 floatEl.onclick = openPage;
+
+// ---- Onglet « TidalSync » dans la barre de l'accueil (Pour vous · Sélection de l'équipe · Importations) ----
+const AFTER_LABELS = ["importations", "uploads", "imports", "mes importations"];
+const BAR_LABELS = ["pour vous", "for you", "sélection de l'équipe", "selection de l'equipe", "staff picks", "editor's picks"];
+const txt = (el: Element) => (el.textContent ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+function injectHomeTab() {
+	if (document.querySelector("[data-ts-hometab]")) return;
+	const candidates = document.querySelectorAll<HTMLElement>("a, button, [role='tab'], li");
+	for (const el of candidates) {
+		if (!AFTER_LABELS.includes(txt(el)) || el.closest("#ts-root, .ts-root")) continue;
+		// Remonte jusqu'à l'onglet entier : celui dont le parent contient aussi « Pour vous »
+		let item: HTMLElement | null = el;
+		for (let i = 0; i < 4 && item; i++) {
+			const parent: HTMLElement | null = item.parentElement;
+			if (parent && [...parent.children].some((c) => c !== item && BAR_LABELS.includes(txt(c)))) break;
+			item = parent;
+		}
+		if (!item?.parentElement) continue;
+		const tab = item.cloneNode(true) as HTMLElement;
+		tab.setAttribute("data-ts-hometab", "");
+		for (const n of [tab, ...tab.querySelectorAll<HTMLElement>("*")]) {
+			n.removeAttribute("href");
+			n.removeAttribute("id");
+			n.removeAttribute("aria-current");
+			if (n.hasAttribute("aria-selected")) n.setAttribute("aria-selected", "false");
+			for (const k of [...n.classList]) if (/active|selected|current/i.test(k)) n.classList.remove(k);
+		}
+		// Remplace le texte « Importations » par « TidalSync »
+		const walker = document.createTreeWalker(tab, NodeFilter.SHOW_TEXT);
+		let done = false;
+		for (let t = walker.nextNode(); t; t = walker.nextNode()) {
+			if (!done && AFTER_LABELS.includes((t.textContent ?? "").trim().toLowerCase())) {
+				t.textContent = "TidalSync";
+				done = true;
+			}
+		}
+		if (!done) tab.textContent = "TidalSync";
+		tab.style.cursor = "pointer";
+		tab.title = "Ouvrir TidalSync (Ctrl+Shift+Y)";
+		const open = (e: Event) => {
+			e.preventDefault();
+			e.stopPropagation();
+			openPage();
+		};
+		tab.addEventListener("click", open, true);
+		tab.addEventListener("keydown", (e) => (e.key === "Enter" || e.key === " ") && open(e));
+		if (!tab.hasAttribute("tabindex") && tab.tagName !== "A" && tab.tagName !== "BUTTON") tab.tabIndex = 0;
+		item.after(tab);
+		return;
+	}
+}
+let tabTimer: ReturnType<typeof setTimeout> | null = null;
+const tabObserver = new MutationObserver(() => {
+	if (tabTimer) return;
+	tabTimer = setTimeout(() => {
+		tabTimer = null;
+		try {
+			injectHomeTab();
+		} catch {}
+	}, 600);
+});
+tabObserver.observe(document.body, { childList: true, subtree: true });
+try {
+	injectHomeTab();
+} catch {}
+unloads.add(() => {
+	tabObserver.disconnect();
+	if (tabTimer) clearTimeout(tabTimer);
+	document.querySelectorAll("[data-ts-hometab]").forEach((n) => n.remove());
+});
 unloads.add(() => floatEl.remove());
 const renderFloat = () => {
 	if (!settings.showFloatingButton) return floatEl.remove();
