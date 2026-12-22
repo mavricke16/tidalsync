@@ -4130,6 +4130,84 @@ ${code ? `<li>Tape le code <b>${h(code)}</b> dans \xAB Rejoindre avec un code \x
 </ol></main></body></html>`;
 }
 
+// lib/budget.js
+var KEY = process.env.RENDER_API_KEY || "";
+var SERVICE = process.env.RENDER_SERVICE_ID || "";
+var WARN_GB = Number(process.env.BUDGET_WARN_GB || 4);
+var STOP_GB = Number(process.env.BUDGET_STOP_GB || 4.8);
+var FROM = process.env.BUDGET_FROM || "2027-01";
+var active = (d = /* @__PURE__ */ new Date()) => d.getUTCFullYear() * 100 + d.getUTCMonth() + 1 >= Number(FROM.replace("-", ""));
+var EVERY_MS = Number(process.env.BUDGET_EVERY_MS || 15 * 60 * 1e3);
+var API = process.env.RENDER_API_BASE || "https://api.render.com";
+var budget = {
+  enabled: !!(KEY && SERVICE),
+  usedGB: null,
+  // null = inconnu
+  checkedAt: 0,
+  paused: false,
+  warnedMonth: "",
+  error: "",
+  lastWebhook: process.env.DISCORD_ALERT_WEBHOOK || ""
+};
+var monthKey = (d = /* @__PURE__ */ new Date()) => `${d.getUTCFullYear()}-${d.getUTCMonth() + 1}`;
+var monthStart = (d = /* @__PURE__ */ new Date()) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1));
+function totalGB(json) {
+  const series = Array.isArray(json) ? json : Array.isArray(json?.data) ? json.data : [json];
+  let mb = 0;
+  for (const s of series) {
+    const unit = String(s?.unit ?? "mb").toLowerCase();
+    const k = unit.startsWith("g") ? 1024 : unit.startsWith("k") ? 1 / 1024 : unit === "b" || unit.startsWith("byte") ? 1 / 1048576 : 1;
+    for (const v of s?.values ?? []) mb += (Number(v?.value) || 0) * k;
+  }
+  return mb / 1024;
+}
+var onChange = () => {
+};
+function onBudgetChange(fn) {
+  onChange = fn;
+}
+async function check() {
+  if (!budget.enabled) return;
+  try {
+    const q = new URLSearchParams({ resource: SERVICE, startTime: monthStart().toISOString(), endTime: (/* @__PURE__ */ new Date()).toISOString() });
+    const res = await fetch(`${API}/v1/metrics/bandwidth?${q}`, { headers: { Authorization: `Bearer ${KEY}`, Accept: "application/json" } });
+    if (!res.ok) throw new Error(`Render a r\xE9pondu ${res.status}`);
+    const json = await res.json();
+    budget.usedGB = Math.round(totalGB(json) * 1e3) / 1e3;
+    budget.checkedAt = Date.now();
+    budget.error = "";
+    const wasPaused = budget.paused;
+    budget.paused = active() && budget.usedGB >= STOP_GB;
+    console.log(`Bande passante ce mois-ci : ${budget.usedGB} Go (alerte \xE0 ${WARN_GB}, pause \xE0 ${STOP_GB})`);
+    if (active() && budget.usedGB >= WARN_GB && budget.warnedMonth !== monthKey()) {
+      budget.warnedMonth = monthKey();
+      await alert(budget.paused ? `\u26D4 TidalSync s'est mis en pause : ${budget.usedGB.toFixed(2)} Go utilis\xE9s ce mois-ci sur les 5 Go gratuits de Render. Il repartira tout seul le 1er du mois.` : `\u26A0\uFE0F TidalSync a utilis\xE9 ${budget.usedGB.toFixed(2)} Go de bande passante ce mois-ci, sur les 5 Go gratuits de Render. Pause automatique \xE0 ${STOP_GB} Go.`);
+    } else if (budget.paused && !wasPaused) {
+      await alert(`\u26D4 TidalSync s'est mis en pause : ${budget.usedGB.toFixed(2)} Go utilis\xE9s ce mois-ci. Il repartira tout seul le 1er du mois.`);
+    }
+    if (wasPaused !== budget.paused) onChange(budget);
+  } catch (e) {
+    budget.error = String(e?.message || e);
+    console.warn("Garde-fou bande passante :", budget.error);
+  }
+}
+async function alert(text2) {
+  onChange(budget, text2);
+  if (!budget.lastWebhook) return;
+  try {
+    await fetch(budget.lastWebhook, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: "TidalSync", content: text2, allowed_mentions: { parse: [] } }) });
+  } catch {
+  }
+}
+function startBudget() {
+  if (!budget.enabled) {
+    console.log("Garde-fou bande passante : inactif (pas de cl\xE9 RENDER_API_KEY)");
+    return;
+  }
+  void check();
+  setInterval(() => void check(), EVERY_MS).unref?.();
+}
+
 // server.js
 var import_meta = {};
 var guard = installGuard("TidalSync-Serveur");
@@ -4433,6 +4511,7 @@ async function handle(ws, member, roomRef, msg) {
   if (msg.type === "listRooms") return send(ws, { type: "rooms", rooms: publicRooms() });
   if (!r) {
     if (Array.isArray(msg.caps)) member.delta = msg.caps.includes("delta");
+    if (budget.paused && (msg.type === "create" || msg.type === "join" || msg.type === "hello")) return send(ws, { type: "error", fatal: true, code: "paused", msg: PAUSED_MSG() });
     const name = clean(msg.name, 24) || "Anonyme";
     if (msg.type === "create") {
       const code = newCode();
@@ -4697,6 +4776,7 @@ async function handle(ws, member, roomRef, msg) {
       return;
     }
     case "discord": {
+      if (WEBHOOK_RE.test(String(msg.webhook || "")) && !process.env.DISCORD_ALERT_WEBHOOK) budget.lastWebhook = String(msg.webhook);
       const kind = msg.kind === "invite" ? "invite" : "now";
       const it = r.queue[r.current];
       const key = `${String(msg.webhook || "").slice(-12)}:${kind === "now" ? it?.uid : "invite"}`;
@@ -4916,6 +4996,10 @@ var server = import_node_http.default.createServer((req, res) => {
     res.writeHead(body ? 200 : 404, { ...CORS, "content-type": "text/plain; charset=utf-8" });
     return res.end(body || "Rapport introuvable (le serveur a peut-\xEAtre red\xE9marr\xE9).");
   }
+  if (p === "/debug/budget") {
+    res.writeHead(200, { ...CORS, "content-type": "application/json; charset=utf-8" });
+    return res.end(JSON.stringify({ enabled: budget.enabled, usedGB: budget.usedGB, paused: budget.paused, checkedAt: budget.checkedAt ? new Date(budget.checkedAt).toISOString() : null, error: budget.error || null }));
+  }
   if (p === "/rooms") {
     res.writeHead(200, { ...CORS, "content-type": "application/json; charset=utf-8" });
     return res.end(JSON.stringify({ rooms: publicRooms(), version: VERSION }));
@@ -4965,6 +5049,20 @@ wss.on("connection", (ws) => {
   });
 });
 server.on("error", (e) => guard.fatal(e.code === "EADDRINUSE" ? `Le port ${PORT} est d\xE9j\xE0 utilis\xE9 : le serveur est sans doute d\xE9j\xE0 lanc\xE9.` : e.stack || String(e)));
+var PAUSED_MSG = () => `Le serveur TidalSync est en pause : la bande passante gratuite du mois est presque \xE9puis\xE9e (${budget.usedGB?.toFixed(2)} Go). Il repartira tout seul le 1er du mois.`;
+onBudgetChange((b, text2) => {
+  for (const r of rooms.values()) {
+    if (text2) sysChat(r, text2, "settings");
+    if (b.paused) for (const m of r.members.values()) {
+      send(m.ws, { type: "error", fatal: true, code: "paused", msg: PAUSED_MSG() });
+      try {
+        m.ws.close();
+      } catch {
+      }
+    }
+  }
+});
+startBudget();
 server.listen(PORT, () => {
   console.log(`TidalSync serveur en \xE9coute sur le port ${PORT}`);
   console.log("Laisse cette fen\xEAtre ouverte. Adresse pour toi : localhost:" + PORT);

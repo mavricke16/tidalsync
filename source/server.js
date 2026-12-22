@@ -12,6 +12,7 @@ import { randomUUID, randomInt } from 'node:crypto';
 import { tidalApi } from './lib/tidalApi.js';
 import { installGuard } from './lib/guard.js';
 import * as discord from './lib/discord.js';
+import { budget, startBudget, onBudgetChange } from './lib/budget.js';
 const guard = installGuard('TidalSync-Serveur');
 
 const PORT = Number(process.env.PORT || 8787);
@@ -252,6 +253,7 @@ async function handle(ws, member, roomRef, msg) {
 
   if (!r) {
     if (Array.isArray(msg.caps)) member.delta = msg.caps.includes('delta');
+    if (budget.paused && (msg.type === 'create' || msg.type === 'join' || msg.type === 'hello')) return send(ws, { type: 'error', fatal: true, code: 'paused', msg: PAUSED_MSG() });
     const name = clean(msg.name, 24) || 'Anonyme';
     if (msg.type === 'create') {
       const code = newCode();
@@ -489,6 +491,7 @@ async function handle(ws, member, roomRef, msg) {
     }
 
     case 'discord': {
+      if (discord.WEBHOOK_RE.test(String(msg.webhook || '')) && !process.env.DISCORD_ALERT_WEBHOOK) budget.lastWebhook = String(msg.webhook);
       // Envoi d'un message Discord par le serveur (nouvelles tentatives, anti-doublon, erreurs remontées au plugin)
       const kind = msg.kind === 'invite' ? 'invite' : 'now';
       const it = r.queue[r.current];
@@ -661,6 +664,10 @@ const server = http.createServer((req, res) => {
     res.writeHead(body ? 200 : 404, { ...CORS, 'content-type': 'text/plain; charset=utf-8' });
     return res.end(body || 'Rapport introuvable (le serveur a peut-être redémarré).');
   }
+  if (p === '/debug/budget') {
+    res.writeHead(200, { ...CORS, 'content-type': 'application/json; charset=utf-8' });
+    return res.end(JSON.stringify({ enabled: budget.enabled, usedGB: budget.usedGB, paused: budget.paused, checkedAt: budget.checkedAt ? new Date(budget.checkedAt).toISOString() : null, error: budget.error || null }));
+  }
   if (p === '/rooms') {
     res.writeHead(200, { ...CORS, 'content-type': 'application/json; charset=utf-8' });
     return res.end(JSON.stringify({ rooms: publicRooms(), version: VERSION }));
@@ -687,6 +694,15 @@ wss.on('connection', (ws) => {
   ws.on('close', () => { clearInterval(hb); leave(member, roomRef); });
 });
 server.on('error', (e) => guard.fatal(e.code === 'EADDRINUSE' ? `Le port ${PORT} est déjà utilisé : le serveur est sans doute déjà lancé.` : (e.stack || String(e))));
+// Garde-fou de bande passante (voir lib/budget.js)
+const PAUSED_MSG = () => `Le serveur TidalSync est en pause : la bande passante gratuite du mois est presque épuisée (${budget.usedGB?.toFixed(2)} Go). Il repartira tout seul le 1er du mois.`;
+onBudgetChange((b, text) => {
+  for (const r of rooms.values()) {
+    if (text) sysChat(r, text, 'settings');
+    if (b.paused) for (const m of r.members.values()) { send(m.ws, { type: 'error', fatal: true, code: 'paused', msg: PAUSED_MSG() }); try { m.ws.close(); } catch {} }
+  }
+});
+startBudget();
 server.listen(PORT, () => {
   console.log(`TidalSync serveur en écoute sur le port ${PORT}`);
   console.log('Laisse cette fenêtre ouverte. Adresse pour toi : localhost:' + PORT);
