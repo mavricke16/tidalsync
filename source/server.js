@@ -101,7 +101,24 @@ function checkRadio(r) {
 function pushState(r) {
   checkRadio(r);
   if (r.pushTimer) return;
-  r.pushTimer = setTimeout(() => { r.pushTimer = null; broadcast(r, { type: 'state', room: publicState(r), serverNow: now() }); }, 30);
+  r.pushTimer = setTimeout(() => { r.pushTimer = null; sendState(r); }, 30);
+}
+// Envoi de l'état : la file et l'historique (le plus lourd) ne sont renvoyés que s'ils ont changé,
+// aux plugins qui savent garder la version précédente (« delta »). Les anciens reçoivent tout, comme avant.
+function sendState(r) {
+  const full = publicState(r);
+  const t = now();
+  const qkey = JSON.stringify([full.queue, full.history]);
+  let light = null;
+  for (const m of r.members.values()) {
+    if (m.delta && m.qkey === qkey) {
+      light ??= JSON.stringify({ type: 'state', room: { ...full, queue: undefined, history: undefined, same: 1 }, serverNow: t });
+      if (m.ws.readyState === 1) m.ws.send(light);
+    } else {
+      if (m.delta) m.qkey = qkey;
+      send(m.ws, { type: 'state', room: full, serverNow: t });
+    }
+  }
 }
 function sysChat(r, text, kind = 'info') { addChat(r, { system: true, kind, text }); }
 function addChat(r, entry) {
@@ -234,6 +251,7 @@ async function handle(ws, member, roomRef, msg) {
   if (msg.type === 'listRooms') return send(ws, { type: 'rooms', rooms: publicRooms() });
 
   if (!r) {
+    if (Array.isArray(msg.caps)) member.delta = msg.caps.includes('delta');
     const name = clean(msg.name, 24) || 'Anonyme';
     if (msg.type === 'create') {
       const code = newCode();
@@ -651,7 +669,7 @@ const server = http.createServer((req, res) => {
   res.end(`TidalSync serveur OK — ${rooms.size} salle(s)\nPlugin TidaLuna : ajoute l'adresse de ce serveur suivie de /luna/store.json dans Luna Settings → Plugin Store.\n`);
 });
 // 512 Ko : de la marge pour les photos de profil et les rapports de bug
-const wss = new WebSocketServer({ server, maxPayload: 512 * 1024 });
+const wss = new WebSocketServer({ server, maxPayload: 512 * 1024, perMessageDeflate: { threshold: 256, zlibDeflateOptions: { level: 6 } } }); // messages compressés
 wss.on('error', () => {});
 wss.on('connection', (ws) => {
   const member = { id: randomUUID().slice(0, 8), name: '?', status: 'connecting', ws };

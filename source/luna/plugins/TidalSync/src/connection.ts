@@ -139,6 +139,12 @@ function onMessage(m: any) {
 			return;
 		}
 		case "state": {
+			// File et historique inchangés : le serveur ne les renvoie pas, on garde les nôtres
+			if (m.room?.same) {
+				if (!state.room?.queue) return; // ne devrait pas arriver : on attend le prochain état complet
+				m.room.queue = state.room.queue;
+				m.room.history = (state.room as any).history;
+			}
 			if (bestRtt === Infinity) state.offset = m.serverNow - Date.now();
 			if (m.room?.code && target) rememberRoom(m.room.code, m.room.name, target.action.password);
 			{
@@ -223,7 +229,7 @@ function onMessage(m: any) {
 function onOpen() {
 	if (!target) return;
 	const restore = target.action.type === "join" ? snapshotFor(target.action.code) : undefined;
-	send({ ...target.action, name: target.name, ...(restore ? { restore } : {}) });
+	send({ ...target.action, name: target.name, caps: ["delta"], ...(restore ? { restore } : {}) });
 	send({ type: "ping", t: Date.now() });
 }
 
