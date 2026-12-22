@@ -78,6 +78,20 @@ async function alert(text) {
   } catch {}
 }
 
+// Message de test (un seul par démarrage du serveur, pour qu'on ne puisse pas s'en servir pour spammer)
+let testSent = false;
+export async function testAlert() {
+  if (testSent) return { ok: false, error: 'Test déjà envoyé depuis le dernier démarrage' };
+  if (!budget.lastWebhook) return { ok: false, error: 'Aucun webhook Discord configuré' };
+  testSent = true;
+  try {
+    const res = await fetch(budget.lastWebhook, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'TidalSync', content: `✅ TidalSync : test du garde-fou. Bande passante ce mois-ci : ${budget.usedGB ?? '?'} Go sur 5 Go gratuits. Alerte à ${WARN_GB} Go, pause à ${STOP_GB} Go.`, allowed_mentions: { parse: [] } }) });
+    return { ok: res.ok, status: res.status };
+  } catch (e) {
+    return { ok: false, error: String(e?.message || e) };
+  }
+}
+
 export function startBudget() {
   if (!budget.enabled) { console.log('Garde-fou bande passante : inactif (pas de clé RENDER_API_KEY)'); return; }
   void check();

@@ -12,7 +12,7 @@ import { randomUUID, randomInt } from 'node:crypto';
 import { tidalApi } from './lib/tidalApi.js';
 import { installGuard } from './lib/guard.js';
 import * as discord from './lib/discord.js';
-import { budget, startBudget, onBudgetChange } from './lib/budget.js';
+import { budget, startBudget, onBudgetChange, testAlert } from './lib/budget.js';
 const guard = installGuard('TidalSync-Serveur');
 
 const PORT = Number(process.env.PORT || 8787);
@@ -663,6 +663,10 @@ const server = http.createServer((req, res) => {
     const body = reports.get(rep[1].toUpperCase());
     res.writeHead(body ? 200 : 404, { ...CORS, 'content-type': 'text/plain; charset=utf-8' });
     return res.end(body || 'Rapport introuvable (le serveur a peut-être redémarré).');
+  }
+  if (p === '/debug/budget/test' && req.method === 'POST') {
+    testAlert().then((out) => { res.writeHead(200, { ...CORS, 'content-type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(out)); });
+    return;
   }
   if (p === '/debug/budget') {
     res.writeHead(200, { ...CORS, 'content-type': 'application/json; charset=utf-8' });

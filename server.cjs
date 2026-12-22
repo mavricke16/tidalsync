@@ -4199,6 +4199,18 @@ async function alert(text2) {
   } catch {
   }
 }
+var testSent = false;
+async function testAlert() {
+  if (testSent) return { ok: false, error: "Test d\xE9j\xE0 envoy\xE9 depuis le dernier d\xE9marrage" };
+  if (!budget.lastWebhook) return { ok: false, error: "Aucun webhook Discord configur\xE9" };
+  testSent = true;
+  try {
+    const res = await fetch(budget.lastWebhook, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: "TidalSync", content: `\u2705 TidalSync : test du garde-fou. Bande passante ce mois-ci : ${budget.usedGB ?? "?"} Go sur 5 Go gratuits. Alerte \xE0 ${WARN_GB} Go, pause \xE0 ${STOP_GB} Go.`, allowed_mentions: { parse: [] } }) });
+    return { ok: res.ok, status: res.status };
+  } catch (e) {
+    return { ok: false, error: String(e?.message || e) };
+  }
+}
 function startBudget() {
   if (!budget.enabled) {
     console.log("Garde-fou bande passante : inactif (pas de cl\xE9 RENDER_API_KEY)");
@@ -4995,6 +5007,13 @@ var server = import_node_http.default.createServer((req, res) => {
     const body = reports.get(rep[1].toUpperCase());
     res.writeHead(body ? 200 : 404, { ...CORS, "content-type": "text/plain; charset=utf-8" });
     return res.end(body || "Rapport introuvable (le serveur a peut-\xEAtre red\xE9marr\xE9).");
+  }
+  if (p === "/debug/budget/test" && req.method === "POST") {
+    testAlert().then((out) => {
+      res.writeHead(200, { ...CORS, "content-type": "application/json; charset=utf-8" });
+      res.end(JSON.stringify(out));
+    });
+    return;
   }
   if (p === "/debug/budget") {
     res.writeHead(200, { ...CORS, "content-type": "application/json; charset=utf-8" });
