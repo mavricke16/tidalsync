@@ -12,6 +12,9 @@ let accentHex = "";
 export function setDiscordAccent(rgb: string | undefined) {
 	const m = rgb?.match(/(\d+)\D+(\d+)\D+(\d+)/);
 	accentHex = m ? "#" + [m[1], m[2], m[3]].map((n) => Math.min(255, Number(n)).toString(16).padStart(2, "0")).join("") : "";
+	// Le serveur s'en sert pour la couleur des messages « En écoute » qu'il publie lui-même
+	const uid = currentItem()?.uid;
+	if (accentHex && uid) send({ type: "discordAccent", uid, accent: accentHex });
 }
 
 type Result = { ok: boolean; error?: string; skipped?: boolean };

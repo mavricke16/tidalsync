@@ -2,7 +2,8 @@ import { redux, safeInterval, safeTimeout } from "@luna/lib";
 
 import { trace, unloads } from "./index.safe";
 import { DEFAULT_SERVER, settings } from "./settings";
-import { onDiscordResult, postNowPlaying } from "./discord";
+import { onDiscordResult } from "./discord";
+let discordSig = "";
 import { onAvatarResult, sendMyAvatar } from "./avatar";
 import { domNotify, pageOpen } from "./notify";
 import { colorFor, currentItem, mentionsMe, serverNow, state, toast, update, updateLobby } from "./store";
@@ -165,7 +166,15 @@ function onMessage(m: any) {
 			}
 			takeSnapshot();
 			// Publication automatique du morceau en cours sur Discord (par l'hôte seulement)
-			if (m.room?.hostId === state.you && settings.discordAutoPost && settings.discordWebhook && currentItem()) postNowPlaying();
+			// Publication auto sur Discord : faite par le serveur. On lui dit juste si mon webhook doit recevoir les morceaux de la salle.
+			if (m.room?.code) {
+				const auto = !!(settings.discordAutoPost && settings.discordWebhook);
+				const sig = `${m.room.code}|${welcomeAt}|${auto ? settings.discordWebhook : ""}`;
+				if (sig !== discordSig) {
+					discordSig = sig;
+					send({ type: "discordConfig", webhook: auto ? settings.discordWebhook.trim() : "", auto });
+				}
+			}
 			return;
 		}
 		case "radioNeeded": {

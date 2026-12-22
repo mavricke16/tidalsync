@@ -104,9 +104,45 @@ function pushState(r) {
   if (r.pushTimer) return;
   r.pushTimer = setTimeout(() => { r.pushTimer = null; sendState(r); }, 30);
 }
+// Publication Discord automatique, faite par le serveur : chaque nouveau morceau est publié sur les webhooks
+// que les membres ont activés (« publier automatiquement »), quel que soit l'hôte et même si sa page est fermée.
+// On attend quelques secondes (titre, pochette et couleur arrivent des plugins), et on ne publie pas un morceau sauté aussitôt.
+const AUTOPOST_DELAY = 6000;
+function autoPostCheck(r) {
+  if (!r.autoHooks?.size) return;
+  const it = currentItem(r);
+  if (!it || (!r.playing && !r.waiting)) return;
+  if (r.autoPostUid === it.uid) return;
+  r.autoPostUid = it.uid;
+  clearTimeout(r.autoPostTimer);
+  const uid = it.uid;
+  let tries = 0;
+  const fire = () => {
+    const cur = currentItem(r);
+    if (!cur || cur.uid !== uid || !rooms.has(r.code)) return; // déjà passé à autre chose
+    if (!cur.title && tries++ < 3) { r.autoPostTimer = setTimeout(fire, 4000); return; } // titre pas encore connu
+    for (const webhook of r.autoHooks.keys()) {
+      const key = `${webhook.slice(-12)}:${uid}`;
+      r.discordSent ??= new Map();
+      if (r.discordSent.has(key)) continue;
+      r.discordSent.set(key, now());
+      if (r.discordSent.size > 200) r.discordSent.delete(r.discordSent.keys().next().value);
+      discord.sendToDiscord(r, { kind: 'now', webhook, accent: r.accents?.get(uid) }).catch((e) => ({ ok: false, error: String(e?.message || e) })).then((out) => {
+        if (out.ok) return;
+        r.discordSent.delete(key);
+        console.warn('Publication Discord automatique ratée :', out.error || out.status);
+        // Webhook supprimé côté Discord : on arrête de l'utiliser, et on prévient la salle
+        if (out.status === 404 || out.status === 401) { r.autoHooks.delete(webhook); sysChat(r, 'Le webhook Discord ne marche plus (supprimé ?) : publication automatique arrêtée. Remets-en un dans ⚙.', 'settings'); }
+      });
+    }
+  };
+  r.autoPostTimer = setTimeout(fire, AUTOPOST_DELAY);
+}
+
 // Envoi de l'état : la file et l'historique (le plus lourd) ne sont renvoyés que s'ils ont changé,
 // aux plugins qui savent garder la version précédente (« delta »). Les anciens reçoivent tout, comme avant.
 function sendState(r) {
+  autoPostCheck(r);
   const full = publicState(r);
   const t = now();
   const qkey = JSON.stringify([full.queue, full.history]);
@@ -487,6 +523,31 @@ async function handle(ws, member, roomRef, msg) {
         pushState(r);
         reply(true);
       });
+      return;
+    }
+
+    case 'discordConfig': {
+      // Un membre active / coupe la publication automatique de la salle sur son webhook
+      const webhook = String(msg.webhook || '').trim();
+      r.autoHooks ??= new Map();
+      for (const [w, v] of r.autoHooks) if (v.by === member.id && (w !== webhook || !msg.auto)) r.autoHooks.delete(w);
+      if (msg.auto && discord.WEBHOOK_RE.test(webhook)) {
+        const fresh = !r.autoHooks.has(webhook);
+        r.autoHooks.set(webhook, { by: member.id });
+        if (r.autoHooks.size > 3) r.autoHooks.delete(r.autoHooks.keys().next().value);
+        // Activée en cours de morceau : on publie le morceau en cours (sauf s'il l'a déjà été)
+        if (fresh) { r.autoPostUid = null; autoPostCheck(r); }
+      }
+      return;
+    }
+
+    case 'discordAccent': {
+      // Couleur de la pochette (calculée par le plugin), pour la barre colorée du message
+      if (typeof msg.uid === 'string' && /^#?[0-9a-f]{6}$/i.test(String(msg.accent || ''))) {
+        r.accents ??= new Map();
+        r.accents.set(msg.uid, String(msg.accent));
+        if (r.accents.size > 50) r.accents.delete(r.accents.keys().next().value);
+      }
       return;
     }
 
